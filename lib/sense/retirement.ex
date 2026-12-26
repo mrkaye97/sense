@@ -5,20 +5,27 @@ defmodule Sense.Retirement do
 
   @percentages ~w(safe_withdrawal_rate expected_annual_return savings_rate inflation_rate return_volatility success_target)
 
-  def get_plan do
-    Repo.query!("""
-    insert into retirement_plans (user_id, created_at, updated_at)
-    select id, now(), now() from users
-    on conflict (user_id) do nothing
-    """)
+  def get_plan(user_id) do
+    Repo.query!(
+      """
+      insert into retirement_plans (user_id, created_at, updated_at)
+      values ($1::text::uuid, now(), now())
+      on conflict (user_id) do nothing
+      """,
+      [user_id]
+    )
 
     [plan] =
-      Repo.rows!("""
-      select id::text, mode, extract(year from retirement_date)::int as retirement_year, birth_year, end_age,
-             safe_withdrawal_rate, expected_annual_return, savings_rate, inflation_rate,
-             return_volatility, success_target
-      from retirement_plans
-      """)
+      Repo.rows!(
+        """
+        select id::text, user_id::text, mode, extract(year from retirement_date)::int as retirement_year,
+               birth_year, end_age, safe_withdrawal_rate, expected_annual_return, savings_rate,
+               inflation_rate, return_volatility, success_target
+        from retirement_plans
+        where user_id = $1::text::uuid
+        """,
+        [user_id]
+      )
 
     plan
   end
@@ -45,7 +52,9 @@ defmodule Sense.Retirement do
                where chosen.account_id = a.id and chosen.retirement_plan_id = $1::text::uuid
              ) as chosen
       from accounts a
-      where a.type in ('Depository', 'Investment')
+      join retirement_plans plan on plan.user_id = a.user_id
+      where plan.id = $1::text::uuid
+        and a.type in ('Depository', 'Investment')
         and a.status = 'active'
       order by lower(a.name)
       """,
@@ -62,6 +71,7 @@ defmodule Sense.Retirement do
 
     %{income: income, spending: spending} =
       Spending.yearly_income_and_spending(
+        plan.user_id,
         Date.shift(this_month, month: -12),
         Date.add(this_month, -1)
       )
@@ -164,8 +174,14 @@ defmodule Sense.Retirement do
     end
   end
 
-  def delete_stream(stream_id) do
-    Repo.query!("delete from retirement_plan_streams where id = $1::text::uuid", [stream_id])
+  def delete_stream(plan_id, stream_id) do
+    Repo.query!(
+      """
+      delete from retirement_plan_streams
+      where retirement_plan_id = $1::text::uuid and id = $2::text::uuid
+      """,
+      [plan_id, stream_id]
+    )
   end
 
   defp choose_accounts(plan_id, account_ids) do
@@ -177,7 +193,10 @@ defmodule Sense.Retirement do
     Repo.query!(
       """
       insert into retirement_plan_accounts (retirement_plan_id, account_id, created_at, updated_at)
-      select $1::text::uuid, id, now(), now() from unnest($2::text[]::uuid[]) as id
+      select plan.id, a.id, now(), now()
+      from retirement_plans plan
+      join accounts a on a.user_id = plan.user_id
+      where plan.id = $1::text::uuid and a.id = any($2::text[]::uuid[])
       """,
       [plan_id, account_ids]
     )

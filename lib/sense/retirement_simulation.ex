@@ -64,8 +64,27 @@ defmodule Sense.RetirementSimulation do
   @doc """
   How often the money lasts when each year's return varies around the expected one.
   The same random returns are used for every question, so answers can be compared.
+  The last result is kept until the inputs differ.
   """
-  def chances(plan, retirement_year, yearly_income, savings_rate, target) do
+  def chances(inputs) do
+    cached_chances(inputs) || simulate_and_cache_chances(inputs)
+  end
+
+  @doc "The kept result, or nil when it's for other inputs."
+  def cached_chances(inputs) do
+    case :persistent_term.get(__MODULE__, nil) do
+      {^inputs, chances} -> chances
+      _ -> nil
+    end
+  end
+
+  defp simulate_and_cache_chances(inputs) do
+    chances = simulate_chances(inputs)
+    :persistent_term.put(__MODULE__, {inputs, chances})
+    chances
+  end
+
+  defp simulate_chances(%{plan: plan, retirement_year: retirement_year} = inputs) do
     paths = random_returns(plan)
 
     %{
@@ -73,23 +92,31 @@ defmodule Sense.RetirementSimulation do
       worst_years_first:
         success_rate(plan, retirement_year, worst_years_first(plan, retirement_year, paths)),
       earliest_year_reaching_target:
-        Enum.find(possible_retirement_years(plan), &(success_rate(plan, &1, paths) >= target)),
+        Enum.find(
+          possible_retirement_years(plan),
+          &(success_rate(plan, &1, paths) >= inputs.target)
+        ),
       by_return_and_savings:
-        for return_step <- [-0.02, -0.01, 0.0, 0.01, 0.02] do
-          annual_return = plan.annual_return + return_step
-
+        for {annual_return, savings_rates} <- returns_and_savings_rates(inputs) do
           {annual_return,
-           for rate <- savings_rates_around(savings_rate) do
+           for rate <- savings_rates do
              changed_plan = %{
                plan
                | annual_return: annual_return,
-                 yearly_savings: yearly_income * rate
+                 yearly_savings: inputs.yearly_income * rate
              }
 
              {rate, success_rate(changed_plan, retirement_year, paths)}
            end}
         end
     }
+  end
+
+  @doc "The yearly returns that `chances/1` tries, each with the savings rates tried."
+  def returns_and_savings_rates(%{plan: plan, savings_rate: savings_rate}) do
+    for return_step <- [-0.02, -0.01, 0.0, 0.01, 0.02] do
+      {plan.annual_return + return_step, savings_rates_around(savings_rate)}
+    end
   end
 
   @doc """

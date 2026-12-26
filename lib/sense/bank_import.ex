@@ -111,14 +111,13 @@ defmodule Sense.BankImport do
       Repo.rows!(
         """
         insert into accounts (
-          id, plaid_item_id, plaid_id, mask, name, type, subtype, created_at, updated_at
+          id, user_id, plaid_item_id, plaid_id, mask, name, type, subtype, created_at, updated_at
         )
-        values (
-          coalesce($1::text::uuid, gen_random_uuid()), $2::text::uuid, $3, $4, $5, $6, $7, now(), now()
-        )
+        select coalesce($1::text::uuid, gen_random_uuid()), user_id, id, $3, $4, $5, $6, $7, now(), now()
+        from plaid_items where id = $2::text::uuid
         on conflict (id) do update
         set plaid_id = excluded.plaid_id, mask = excluded.mask, updated_at = now()
-        returning id::text, type
+        returning id::text, user_id::text, type
         """,
         [
           existing_id,

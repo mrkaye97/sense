@@ -5,9 +5,12 @@ defmodule Sense.SignIn do
   def user_with_email_and_password(email, password) do
     email = email |> String.trim() |> String.downcase()
 
-    case Repo.rows!("select id::text, password_digest from users where lower(email) = $1", [email]) do
+    case Repo.rows!(
+           "select id::text, email, password_digest from users where lower(email) = $1",
+           [email]
+         ) do
       [user] ->
-        if Bcrypt.verify_pass(password, user.password_digest), do: %{id: user.id}
+        if Bcrypt.verify_pass(password, user.password_digest), do: user
 
       [] ->
         # Takes as long as checking a real password, so the response time
@@ -18,8 +21,12 @@ defmodule Sense.SignIn do
   end
 
   def user(id) do
-    "select id::text from users where id::text = $1"
+    "select id::text, email, password_digest from users where id::text = $1"
     |> Repo.rows!([id])
     |> List.first()
+  end
+
+  def list_user_ids do
+    for user <- Repo.rows!("select id::text from users order by created_at"), do: user.id
   end
 end

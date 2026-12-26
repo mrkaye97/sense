@@ -3,32 +3,92 @@ defmodule Sense.Categories do
 
   alias Sense.Repo
 
+  # These names have an icon, and `Sense.PlaidCategories` finds them.
+  @starting_categories [
+    {"Income", "#22c55e"},
+    {"Food & Drink", "#f97316"},
+    {"Groceries", "#407706"},
+    {"Shopping", "#3b82f6"},
+    {"Transportation", "#0ea5e9"},
+    {"Travel", "#2563eb"},
+    {"Entertainment", "#a855f7"},
+    {"Healthcare", "#4da568"},
+    {"Personal Care", "#14b8a6"},
+    {"Home Improvement", "#d97706"},
+    {"Mortgage / Rent", "#b45309"},
+    {"Utilities", "#eab308"},
+    {"Subscriptions", "#6366f1"},
+    {"Insurance", "#0284c7"},
+    {"Sports & Fitness", "#10b981"},
+    {"Gifts & Donations", "#61c9ea"},
+    {"Taxes", "#dc2626"},
+    {"Services", "#7c3aed"},
+    {"Fees", "#6b7280"},
+    {"Savings & Investments", "#059669"},
+    {"Investment Contributions", "#0d9488"}
+  ]
+
   @doc "All categories, each parent followed by its subcategories."
-  def list do
-    Repo.rows!("""
-    select c.id::text, c.name, c.color, c.parent_id::text,
-           concat_ws(' / ', parent.name, c.name) as full_name,
-           (select count(*) from transactions t where t.category_id = c.id) as transaction_count
-    from categories c
-    left join categories parent on parent.id = c.parent_id
-    order by lower(coalesce(parent.name, c.name)), parent.id is not null, lower(c.name)
-    """)
+  def list(user_id) do
+    Repo.rows!(
+      """
+      select c.id::text, c.name, c.color, c.parent_id::text, parent.name as parent_name,
+             concat_ws(' / ', parent.name, c.name) as full_name,
+             (select count(*) from transactions t where t.category_id = c.id) as transaction_count
+      from categories c
+      left join categories parent on parent.id = c.parent_id
+      where c.user_id = $1::text::uuid
+      order by lower(coalesce(parent.name, c.name)), parent.id is not null, lower(c.name)
+      """,
+      [user_id]
+    )
   end
 
-  def create(params) do
-    save(params, nil, fn name, color, parent_id ->
+  @doc "Whether each id is one of the user's categories. No category (nil) is always allowed."
+  def all_allowed?(user_id, ids) do
+    ids = ids |> Enum.reject(&is_nil/1) |> Enum.uniq()
+
+    [%{count: count}] =
+      Repo.rows!(
+        "select count(*) from categories where user_id = $1::text::uuid and id::text = any($2)",
+        [user_id, ids]
+      )
+
+    count == length(ids)
+  end
+
+  def create_starting_categories(user_id) do
+    {names, colors} = Enum.unzip(@starting_categories)
+
+    Repo.query!(
+      """
+      insert into categories (user_id, name, color)
+      select $1::text::uuid, name, color from unnest($2::text[], $3::text[]) as row (name, color)
+      """,
+      [user_id, names, colors]
+    )
+  end
+
+  @doc "Returns `{:ok, id}` or `{:error, message}`."
+  def create(user_id, params) do
+    save(user_id, params, nil, fn name, color, parent_id ->
       Repo.query(
         """
-        insert into categories (name, color, parent_id, created_at, updated_at)
-        values ($1, $2, $3::text::uuid, now(), now())
+        insert into categories (user_id, name, color, parent_id, created_at, updated_at)
+        values ($1::text::uuid, $2, $3, $4::text::uuid, now(), now())
+        returning id::text
         """,
-        [name, color, parent_id]
+        [user_id, name, color, parent_id]
       )
     end)
+    |> case do
+      {:ok, %{rows: [[id]]}} -> {:ok, id}
+      error -> error
+    end
   end
 
-  def update(id, params) do
-    save(params, id, fn name, color, parent_id ->
+  def update(user_id, id, params) do
+    save(user_id, params, id, fn name, color, parent_id ->
       Repo.query(
         """
         update categories
@@ -44,12 +104,70 @@ defmodule Sense.Categories do
   end
 
   @doc """
+  Saves a top-level category, new when `id` is nil, so that it has exactly these
+  subcategories: maps with an `:id`, empty for a new one, a `:name` and a `:move_to`,
+  which is empty, "top_level" or another parent's id. What was in a subcategory that
+  isn't listed moves to the category itself.
+  """
+  def save_with_subcategories(user_id, id, params, subcategories) do
+    Repo.transact(fn ->
+      with :ok <- delete_unlisted_subcategories(user_id, id, subcategories),
+           {:ok, id} <- create_or_update(user_id, id || "", params) do
+        each_until_error(subcategories, fn subcategory ->
+          create_or_update(user_id, subcategory.id, %{
+            "name" => subcategory.name,
+            "color" => params["color"],
+            "parent_id" => parent_after_move(subcategory.move_to, id)
+          })
+        end)
+      end
+      |> case do
+        {:error, message} -> {:error, message}
+        _ -> {:ok, nil}
+      end
+    end)
+  end
+
+  defp parent_after_move("", current_parent_id), do: current_parent_id
+  defp parent_after_move("top_level", _current_parent_id), do: nil
+  defp parent_after_move(new_parent_id, _current_parent_id), do: new_parent_id
+
+  defp create_or_update(user_id, "", params), do: create(user_id, params)
+
+  defp create_or_update(user_id, id, params) do
+    with {:ok, _} <- update(user_id, id, params), do: {:ok, id}
+  end
+
+  defp delete_unlisted_subcategories(_user_id, nil, _subcategories), do: :ok
+
+  defp delete_unlisted_subcategories(user_id, id, subcategories) do
+    listed_ids = Enum.map(subcategories, & &1.id)
+
+    user_id
+    |> list()
+    |> Enum.filter(&(&1.parent_id == id and &1.id not in listed_ids))
+    |> each_until_error(&delete(user_id, &1.id, id))
+  end
+
+  defp each_until_error(items, run) do
+    Enum.reduce_while(items, :ok, fn item, :ok ->
+      case run.(item) do
+        {:ok, _} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  @doc """
   Deletes a category and moves its transactions, subcategories, budgets and rules
   to another one. Without another one, its transactions become uncategorized.
   """
-  def delete(id, replacement_id) do
+  def delete(user_id, id, replacement_id) do
     Repo.transact(fn ->
       cond do
+        not all_allowed?(user_id, [id, replacement_id]) ->
+          {:error, "This category doesn't exist anymore."}
+
         replacement_id == id ->
           {:error, "Choose a different category."}
 
@@ -64,10 +182,10 @@ defmodule Sense.Categories do
     end)
   end
 
-  defp save(params, id, write) do
+  defp save(user_id, params, id, write) do
     name = String.trim(params["name"] || "")
     parent_id = if params["parent_id"] not in [nil, ""], do: params["parent_id"]
-    categories = list()
+    categories = list(user_id)
     parent = parent_id && Enum.find(categories, &(&1.id == parent_id))
     color = if parent, do: parent.color, else: params["color"] || ""
 
@@ -78,6 +196,9 @@ defmodule Sense.Categories do
       not String.match?(color, ~r/\A#[0-9a-fA-F]{6}\z/) ->
         {:error, "Choose a colour."}
 
+      parent_id != nil and parent == nil ->
+        {:error, "This parent doesn't exist anymore."}
+
       parent != nil and (parent.parent_id != nil or parent.id == id) ->
         {:error, "Choose a parent that isn't a subcategory."}
 
@@ -86,8 +207,8 @@ defmodule Sense.Categories do
 
       true ->
         case write.(name, color, parent_id) do
-          {:ok, _} ->
-            {:ok, nil}
+          {:ok, result} ->
+            {:ok, result}
 
           {:error, %Postgrex.Error{postgres: %{code: :unique_violation}}} ->
             {:error, "This name is already used."}

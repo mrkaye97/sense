@@ -3,15 +3,16 @@ defmodule Sense.Banks do
 
   alias Sense.{BankImport, Plaid, Repo, TokenEncryption}
 
-  def list do
-    Repo.rows!("""
-    select pi.id::text, pi.name, pi.status, pi.updated_at,
-           coalesce(array_agg(a.name order by a.name) filter (where a.id is not null), '{}') as accounts
-    from plaid_items pi
-    left join accounts a on a.plaid_item_id = pi.id
-    group by pi.id
-    order by pi.name
-    """)
+  def list(user_id) do
+    Repo.rows!(
+      """
+      select id::text, name, status, updated_at
+      from plaid_items
+      where user_id = $1::text::uuid
+      order by name
+      """,
+      [user_id]
+    )
   end
 
   def request_new_transactions(bank_id) do
@@ -49,15 +50,15 @@ defmodule Sense.Banks do
     Plaid.create_link_token(user_id, credentials(bank_id).access_token)
   end
 
-  def add(public_token, name) do
+  def add(user_id, public_token, name) do
     with {:ok, %{access_token: access_token, plaid_id: plaid_id}} <-
            Plaid.exchange_public_token(public_token) do
       Repo.query!(
         """
-        insert into plaid_items (name, plaid_id, access_token, created_at, updated_at)
-        values ($1, $2, $3, now(), now())
+        insert into plaid_items (user_id, name, plaid_id, access_token, created_at, updated_at)
+        values ($1::text::uuid, $2, $3, $4, now(), now())
         """,
-        [name, plaid_id, TokenEncryption.encrypt(access_token)]
+        [user_id, name, plaid_id, TokenEncryption.encrypt(access_token)]
       )
 
       :ok

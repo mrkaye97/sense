@@ -20,6 +20,8 @@ If you need anything else, use [Sure](https://github.com/we-promise/sure) itself
 - Rules that rename and categorize transactions
 - Monthly budgets
 - Retirement planning
+- Separate accounts for several people, who can't see each other's finances
+- An API for the Sure iOS app
 
 ## What I removed from Sure
 
@@ -28,7 +30,7 @@ I took out the features I wasn't using, including:
 - Every bank, brokerage and crypto integration except Plaid
 - The AI assistant and insights
 - Other currencies and languages
-- Shared family accounts and single sign-on
+- Sharing finances between people, and single sign-on
 - Goals and recurring bills
 - Property and loan accounts
 
@@ -50,7 +52,7 @@ Then open http://localhost:4000 and sign in with your usual email and password.
 
 ## Syncing with banks
 
-Every six hours, and when you press "Sync now" on the Banks page, `Sense.Sync` asks
+Every six hours, and when you press "Sync now" on the Accounts page, `Sense.Sync` asks
 the banks for new transactions, gets holdings and prices, and updates balances,
 transfers and rules. It runs again five minutes later, because banks take a
 moment to answer.
@@ -62,6 +64,20 @@ changed.
 
 Syncing is off unless `SYNC_ENABLED=true` is set. Turn it on in one place only. It
 needs `PLAID_CLIENT_ID` and `PLAID_SECRET`.
+
+## More people
+
+"Invite" in the menu makes a link that creates one account. It works for seven days.
+A sync covers everyone's banks, whoever starts it.
+
+## The Sure iOS app
+
+Enter the address of your Sense server in the app, then sign in with your usual email and
+password. Chat, tags, single sign-on, and resetting or deleting your account from the app
+don't work. A transaction from a bank can't be deleted.
+
+The app stays signed in with tokens that aren't stored anywhere. Changing someone's
+`password_digest` signs them out of the app on every device.
 
 ## Production
 

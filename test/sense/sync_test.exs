@@ -6,24 +6,28 @@ defmodule Sense.SyncTest do
   alias Sense.{AccountHistory, Repo, Sync, Today, TokenEncryption}
 
   setup do
-    Repo.query!("""
-    insert into users (email, password_digest, timezone)
-    values ('person@example.com', '', 'America/New_York')
-    """)
+    [user] =
+      Repo.rows!("""
+      insert into users (email, password_digest, timezone)
+      values ('person@example.com', '', 'America/New_York')
+      returning id::text
+      """)
 
     Repo.query!(
       """
-      insert into plaid_items (name, plaid_id, access_token) values ('Bank', 'bank', $1)
+      insert into plaid_items (user_id, name, plaid_id, access_token)
+      values ($1::text::uuid, 'Bank', 'bank', $2)
       """,
-      [TokenEncryption.encrypt("secret token")]
+      [user.id, TokenEncryption.encrypt("secret token")]
     )
 
     Req.Test.stub(Sense.MarketPrices, &Plug.Conn.send_resp(&1, 404, ""))
-    %{today: Today.date()}
+    %{today: Today.date(user.id), user_id: user.id}
   end
 
   test "a sync adds accounts, keeps edits, replaces pending transactions and links transfers", %{
-    today: today
+    today: today,
+    user_id: user_id
   } do
     accounts = [
       account("checking", "depository", "checking", 1000),
@@ -74,7 +78,7 @@ defmodule Sense.SyncTest do
 
     saved_history = history()
     Repo.query!("update accounts set history_valid_until = null")
-    AccountHistory.bring_all_up_to_date(today)
+    AccountHistory.bring_all_up_to_date(user_id, today)
     assert history() == saved_history
 
     saved = transactions()

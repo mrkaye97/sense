@@ -1,0 +1,215 @@
+defmodule SenseWeb.AccountsLive do
+  use SenseWeb, :live_view
+
+  alias Sense.{Accounts, Banks, Sync}
+
+  @check_every_ms 2000
+
+  def mount(_params, _session, socket) do
+    socket =
+      socket
+      |> assign(page_title: "Accounts", error: nil)
+      |> assign(sync_enabled: Sync.enabled?())
+      |> load()
+
+    {:ok, socket}
+  end
+
+  def handle_event("sync", _params, socket) do
+    {:ok, _} = Sync.start()
+    {:noreply, load(socket)}
+  end
+
+  def handle_event("add", _params, socket) do
+    {:noreply, open_plaid(socket, Banks.link_token_to_add(socket.assigns.user_id), nil)}
+  end
+
+  def handle_event("reconnect", %{"id" => id}, socket) do
+    bank = find_bank(socket, id)
+    token = Banks.link_token_to_reconnect(socket.assigns.user_id, bank.id)
+    {:noreply, open_plaid(socket, token, bank.id)}
+  end
+
+  def handle_event("plaid_finished", %{"bank_id" => nil} = params, socket) do
+    case Banks.add(socket.assigns.user_id, params["public_token"], params["name"]) do
+      :ok ->
+        handle_event("sync", %{}, socket)
+
+      {:error, reason} ->
+        {:noreply, assign(socket, error: "Couldn't add the institution: #{reason}")}
+    end
+  end
+
+  def handle_event("plaid_finished", %{"bank_id" => bank_id}, socket) do
+    bank = find_bank(socket, bank_id)
+    Banks.mark_as_reconnected(bank.id)
+    handle_event("sync", %{}, socket)
+  end
+
+  def handle_info(:check_status, socket), do: {:noreply, load(socket)}
+
+  defp find_bank(socket, id), do: %{} = Enum.find(socket.assigns.banks, &(&1.id == id))
+
+  defp open_plaid(socket, {:ok, token}, bank_id) do
+    socket |> assign(error: nil) |> push_event("open-plaid", %{token: token, bank_id: bank_id})
+  end
+
+  defp open_plaid(socket, {:error, reason}, _bank_id),
+    do: assign(socket, error: "Couldn't reach Plaid: #{reason}")
+
+  defp load(socket) do
+    status = Sync.status()
+
+    if status.running and connected?(socket),
+      do: Process.send_after(self(), :check_status, @check_every_ms)
+
+    user_id = socket.assigns.user_id
+    banks = Banks.list(user_id)
+
+    assign(socket,
+      banks: banks,
+      status: status,
+      last_synced_at: banks |> Enum.map(& &1.updated_at) |> Enum.max(DateTime, fn -> nil end),
+      institutions: institutions(banks, Accounts.list_open_accounts(user_id), status)
+    )
+  end
+
+  # The ones with a problem come first.
+  defp institutions(banks, accounts, status) do
+    accounts_by_bank = Enum.group_by(accounts, & &1.bank_id)
+
+    connected =
+      for bank <- banks do
+        %{
+          name: bank.name,
+          bank: bank,
+          problem: problem(bank, status),
+          accounts: accounts_by_bank[bank.id] || []
+        }
+      end
+
+    not_connected =
+      for {name, accounts} <- Enum.group_by(accounts_by_bank[nil] || [], & &1.institution_name) do
+        %{name: name || "Other accounts", bank: nil, problem: nil, accounts: accounts}
+      end
+
+    Enum.sort_by(connected ++ not_connected, &{&1.problem == nil, String.downcase(&1.name)})
+  end
+
+  defp problem(%{status: "requires_update"}, _status), do: :sign_in_again
+
+  defp problem(bank, status) do
+    if not status.running and status.last_started_at != nil and
+         DateTime.before?(bank.updated_at, status.last_started_at),
+       do: :sync_failed
+  end
+
+  def render(assigns) do
+    ~H"""
+    <Layouts.app current_page={:accounts}>
+      <div id="accounts" phx-hook=".PlaidLink">
+        <.page_header title="Accounts">
+          <span role="status" class="text-muted">
+            <span :if={@status.running}>Syncing…</span>
+            <span :if={not @status.running and @last_synced_at != nil}>
+              Synced <.local_time id="last-synced" at={@last_synced_at} />
+            </span>
+          </span>
+          <:actions>
+            <button
+              :if={@sync_enabled}
+              type="button"
+              phx-click="sync"
+              disabled={@status.running}
+              class="button"
+            >Sync now</button>
+            <button :if={@sync_enabled} type="button" phx-click="add" class="button">Add institution</button>
+          </:actions>
+        </.page_header>
+        <p :if={not @sync_enabled} class="mb-3 text-muted">
+          Syncing is turned off in this copy of the app.
+        </p>
+        <.error_message message={@error} />
+        <p :if={@institutions == []} class="text-muted">No accounts yet.</p>
+        <section
+          :for={institution <- @institutions}
+          class="grid gap-x-12 gap-y-2 border-t border-line py-5 md:grid-cols-[1fr_2fr]"
+        >
+          <div>
+            <h2 class="py-1 text-base font-medium">{institution.name}</h2>
+            <div :if={institution.problem} class="text-negative">
+              Last synced
+              <.local_time id={"synced-#{institution.bank.id}"} at={institution.bank.updated_at} />.
+              <span :if={institution.problem == :sign_in_again}>Sign in again to keep it up to date.</span>
+              <span :if={institution.problem == :sync_failed}>The latest sync failed.</span>
+            </div>
+            <button
+              :if={@sync_enabled and institution.problem == :sign_in_again}
+              type="button"
+              phx-click="reconnect"
+              phx-value-id={institution.bank.id}
+              class="button mt-2"
+            >Sign in again</button>
+          </div>
+          <p :if={institution.accounts == []} class="py-1.5 text-muted">No open accounts.</p>
+          <table :if={institution.accounts != []} class="w-full table-fixed self-start">
+            <tbody>
+              <tr :for={account <- institution.accounts}>
+                <th class="w-1/2 truncate py-1.5 pr-3 text-left font-normal">
+                  <.link navigate={~p"/accounts/#{account.id}"} class="hover:underline">{account.name}</.link>
+                </th>
+                <td class="py-1.5 text-muted">{account_type(account.type)}</td>
+                <td class="py-1.5 text-right">{money(Accounts.signed_balance(account))}</td>
+              </tr>
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".LocalTime">
+        export default {
+          mounted() {
+            const options = {month: "short", day: "numeric", hour: "numeric", minute: "2-digit"}
+            this.el.textContent = new Date(this.el.dateTime).toLocaleString("en-US", options)
+          }
+        }
+      </script>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".PlaidLink">
+        const loadPlaid = () => window.Plaid ? Promise.resolve() : new Promise((resolve, reject) => {
+          const script = document.createElement("script")
+          script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js"
+          script.onload = resolve
+          script.onerror = reject
+          document.head.append(script)
+        })
+        export default {
+          mounted() {
+            this.handleEvent("open-plaid", async ({token, bank_id}) => {
+              await loadPlaid()
+              window.Plaid.create({
+                token,
+                onSuccess: (public_token, metadata) =>
+                  this.pushEvent("plaid_finished", {bank_id, public_token, name: metadata.institution?.name})
+              }).open()
+            })
+          }
+        }
+      </script>
+    </Layouts.app>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :at, DateTime, required: true
+
+  # The browser writes the text and LiveView leaves it alone, so another time needs another id.
+  defp local_time(assigns) do
+    ~H"""
+    <time
+      id={"#{@id}-#{DateTime.to_unix(@at)}"}
+      datetime={DateTime.to_iso8601(@at)}
+      phx-hook=".LocalTime"
+      phx-update="ignore"
+    ></time>
+    """
+  end
+end

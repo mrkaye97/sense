@@ -2,8 +2,8 @@ defmodule Sense.Accounts do
   alias Sense.Repo
 
   @account_columns """
-  a.id::text, a.name, a.type, a.classification, a.institution_name,
-  a.balance, a.cash_balance, a.status
+  a.id::text, a.name, a.type, a.subtype, a.classification, a.institution_name,
+  a.balance, a.cash_balance, a.status, a.plaid_item_id::text as bank_id
   """
 
   @doc "A SQL condition on the accounts alias `a`."
@@ -16,27 +16,33 @@ defmodule Sense.Accounts do
     """
   end
 
-  def list_open_accounts do
-    Repo.rows!("""
-    select #{@account_columns}
-    from accounts a
-    where a.status = 'active'
-    order by a.type, lower(a.name)
-    """)
+  def list_open_accounts(user_id) do
+    Repo.rows!(
+      """
+      select #{@account_columns}
+      from accounts a
+      where a.user_id = $1::text::uuid and a.status = 'active'
+      order by a.type, lower(a.name)
+      """,
+      [user_id]
+    )
   end
 
-  def get_account(id) do
-    "select #{@account_columns} from accounts a where a.id::text = $1"
-    |> Repo.rows!([id])
+  def get_account(user_id, id) do
+    "select #{@account_columns} from accounts a where a.user_id = $1::text::uuid and a.id::text = $2"
+    |> Repo.rows!([user_id, id])
     |> List.first()
   end
 
   def net_worth(accounts) do
-    Enum.reduce(accounts, Decimal.new(0), fn
-      %{classification: "asset"} = account, total -> Decimal.add(total, account.balance)
-      %{classification: "liability"} = account, total -> Decimal.sub(total, account.balance)
-    end)
+    Enum.reduce(accounts, Decimal.new(0), &Decimal.add(signed_balance(&1), &2))
   end
+
+  @doc "What the account adds to the net worth. Negative when money is owed."
+  def signed_balance(%{classification: "liability", balance: balance}),
+    do: Decimal.negate(balance)
+
+  def signed_balance(%{balance: balance}), do: balance
 
   @doc """
   The bank's latest snapshot when the account has one, otherwise the newest row

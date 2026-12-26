@@ -4,10 +4,12 @@
 
 @theme {
   --color-surface: #14282c;
+  --color-raised: #1a3237;
   --color-text: #e4e8e1;
   --color-muted: #93a5a3;
   --color-faint: #6d8583;
   --color-line: #2c4247;
+  --color-edge: #3d565b;
   --color-highlight: #2b4336;
   --color-accent: #98b86e;
   --color-positive: #98b86e;
@@ -15,6 +17,16 @@
   --color-income: #6b8760;
   --color-expenses: #5c7679;
   --color-investments: #7fa9ad;
+  --animate-move-across: move-across 1.6s ease-in-out infinite;
+
+  @keyframes move-across {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(250%);
+    }
+  }
 }
 
 @layer base {
@@ -26,22 +38,33 @@
   body {
     @apply bg-surface text-sm leading-5 text-text tabular-nums;
   }
+
+  option {
+    @apply bg-raised;
+  }
 }
 
 @utility field {
-  @apply rounded-md border border-line bg-line px-2 py-1 focus:border-accent focus:outline-none;
+  @apply rounded-md border border-edge px-2.5 py-1 hover:border-faint focus:border-accent focus:outline-none;
+
+  &:is(select) {
+    @apply appearance-none truncate pr-8;
+    background:
+      linear-gradient(45deg, transparent 50%, var(--color-muted) 50%) right 16px center / 5px 5px no-repeat,
+      linear-gradient(135deg, var(--color-muted) 50%, transparent 50%) right 11px center / 5px 5px no-repeat;
+  }
 }
 
 @utility button {
-  @apply cursor-pointer rounded-md border border-line bg-line px-2.5 py-1 hover:border-faint disabled:cursor-default disabled:text-muted;
+  @apply cursor-pointer rounded-md border border-edge px-3 py-1 hover:border-faint disabled:cursor-default disabled:text-muted;
 }
 
 @utility button-primary {
-  @apply cursor-pointer rounded-md border border-highlight bg-highlight px-2.5 py-1 font-medium hover:border-accent;
+  @apply cursor-pointer rounded-md border border-highlight bg-highlight px-3 py-1 hover:border-accent disabled:cursor-default disabled:border-highlight disabled:text-muted;
 }
 
 @utility accent-link {
-  @apply cursor-pointer font-medium text-accent hover:underline;
+  @apply cursor-pointer text-accent hover:underline;
 }
 
 @utility button-link {

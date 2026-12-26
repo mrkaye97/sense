@@ -14,7 +14,11 @@ defmodule Sense.BankTransactions do
   def store(_account, %{changed: [], removed: []}), do: :ok
 
   def store(account, %{changed: changed, removed: removed}) do
-    categories = Repo.rows!("select id::text, name from categories order by name")
+    categories =
+      Repo.rows!(
+        "select id::text, name from categories where user_id = $1::text::uuid order by name",
+        [account.user_id]
+      )
 
     for transaction <- changed do
       store_one(account, %{
@@ -261,7 +265,11 @@ defmodule Sense.BankTransactions do
           kind = case when linked.is_transfer then t.kind else coalesce($3, t.kind) end,
           category_id = case
             when $3 = 'investment_contribution' and not linked.is_transfer
-              then coalesce(t.category_id, (select id from categories where name = 'Investment Contributions'))
+              then coalesce(t.category_id, (
+                select c.id from categories c
+                join accounts a on a.user_id = c.user_id
+                where a.id = t.account_id and c.name = 'Investment Contributions'
+              ))
             else t.category_id
           end,
           updated_at = now()

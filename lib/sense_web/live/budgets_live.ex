@@ -3,10 +3,11 @@ defmodule SenseWeb.BudgetsLive do
 
   import SenseWeb.CategoryIcon
 
-  alias Sense.{Budgets, Spending, Today, TransactionEditing}
+  alias Sense.{Budgets, Categories, Spending, Today, TransactionEditing}
+  alias SenseWeb.CategoryModal
 
   def handle_params(params, _uri, socket) do
-    today = Today.date()
+    today = Today.date(socket.assigns.user_id)
 
     month =
       case Date.from_iso8601("#{params["month"]}-01") do
@@ -15,11 +16,19 @@ defmodule SenseWeb.BudgetsLive do
       end
 
     {:noreply,
-     socket |> assign(page_title: "Budget", month: month, today: today, error: nil) |> load()}
+     socket
+     |> assign(
+       page_title: "Budget",
+       month: month,
+       today: today,
+       error: nil,
+       editing_category_id: nil
+     )
+     |> load()}
   end
 
   def handle_event("create", _params, socket) do
-    Budgets.create(socket.assigns.month)
+    Budgets.create(socket.assigns.user_id, socket.assigns.month)
     {:noreply, load(socket)}
   end
 
@@ -40,6 +49,18 @@ defmodule SenseWeb.BudgetsLive do
     {:noreply, load(socket)}
   end
 
+  def handle_event("edit_category", %{"id" => id}, socket) do
+    {:noreply, assign(socket, editing_category_id: id)}
+  end
+
+  def handle_info({CategoryModal, :closed}, socket) do
+    {:noreply, assign(socket, editing_category_id: nil)}
+  end
+
+  def handle_info({CategoryModal, :saved}, socket) do
+    {:noreply, socket |> assign(editing_category_id: nil) |> load()}
+  end
+
   defp save_amount(socket, text, save) do
     with {:ok, amount} <- TransactionEditing.parse_amount(if(text == "", do: "0", else: text)),
          false <- Decimal.negative?(amount) do
@@ -51,21 +72,16 @@ defmodule SenseWeb.BudgetsLive do
   end
 
   defp load(socket) do
-    month = socket.assigns.month
-    [%{income: income}] = Spending.monthly_income_and_expenses(month, Date.end_of_month(month))
-    socket |> assign(budget: Budgets.get(month), income: income) |> assign_totals()
+    %{user_id: user_id, month: month} = socket.assigns
+    budget = Budgets.get(user_id, month)
+
+    [%{income: income}] =
+      Spending.monthly_income_and_expenses(user_id, month, Date.end_of_month(month))
+
+    socket
+    |> assign(budget: budget, income: income, categories: Categories.list(user_id))
+    |> assign(if(budget, do: Budgets.totals(budget), else: %{}))
   end
-
-  defp assign_totals(%{assigns: %{budget: nil}} = socket), do: socket
-
-  defp assign_totals(%{assigns: %{budget: budget}} = socket) do
-    spent = Decimal.add(sum(budget.categories, :spent), budget.uncategorized_spent)
-    budgeted = sum(budget.categories, :available)
-    assign(socket, spent: spent, budgeted: budgeted, left: Decimal.sub(budgeted, spent))
-  end
-
-  defp sum(categories, field),
-    do: Enum.reduce(categories, Decimal.new(0), &Decimal.add(&1[field], &2))
 
   defp month_path(month), do: ~p"/budgets?#{%{month: Calendar.strftime(month, "%Y-%m")}}"
 
@@ -82,6 +98,9 @@ defmodule SenseWeb.BudgetsLive do
           next={month_path(Date.shift(@month, month: 1))}
         />
         <.error_message message={@error} />
+        <:actions>
+          <button type="button" phx-click="edit_category" phx-value-id="new" class="button">New category</button>
+        </:actions>
       </.page_header>
 
       <div :if={@budget == nil}>
@@ -129,6 +148,7 @@ defmodule SenseWeb.BudgetsLive do
               <th class="hidden text-right pb-1 font-normal sm:table-cell">Carried over</th>
               <th class="text-right pb-1 font-normal">Spent</th>
               <th class="text-right pb-1 font-normal">Left</th>
+              <th><span class="sr-only">Edit</span></th>
             </tr>
           </thead>
           <tbody>
@@ -141,7 +161,7 @@ defmodule SenseWeb.BudgetsLive do
               <td class="py-1.5">
                 <.link
                   navigate={transactions_path(@month, "uncategorized")}
-                  class="inline-flex items-center gap-2.5 font-medium hover:underline"
+                  class="inline-flex items-center gap-2.5 hover:underline"
                 ><.category_icon />Uncategorized</.link>
               </td>
               <td class="hidden sm:table-cell"></td>
@@ -149,12 +169,13 @@ defmodule SenseWeb.BudgetsLive do
               <td class="hidden sm:table-cell"></td>
               <td class="text-right">{money(@budget.uncategorized_spent)}</td>
               <td></td>
+              <td></td>
             </tr>
           </tbody>
         </table>
 
         <details :if={not Enum.all?(@budget.categories, &Budgets.used?/1)} class="mt-4">
-          <summary class="accent-link">Categories without a budget</summary>
+          <summary class="button-link">Categories without a budget</summary>
           <table class="mt-1 w-full">
             <tbody>
               <.category_row
@@ -166,6 +187,14 @@ defmodule SenseWeb.BudgetsLive do
           </table>
         </details>
       </div>
+      <.live_component
+        :if={@editing_category_id}
+        module={CategoryModal}
+        id="category-modal"
+        user_id={@user_id}
+        category_id={@editing_category_id}
+        categories={@categories}
+      />
     </Layouts.app>
     """
   end
@@ -177,7 +206,7 @@ defmodule SenseWeb.BudgetsLive do
     ~H"""
     <tr>
       <td class="py-1.5 pr-1 sm:pr-3">
-        <.link navigate={transactions_path(@month, @category.id)} class="font-medium hover:underline">
+        <.link navigate={transactions_path(@month, @category.id)} class="hover:underline">
           <.category name={@category.name} color={@category.color} />
         </.link>
       </td>
@@ -209,10 +238,19 @@ defmodule SenseWeb.BudgetsLive do
       </td>
       <td class="pl-2 text-right sm:pl-3">{money(@category.spent)}</td>
       <td class={[
-        "pl-2 text-right sm:pl-3 font-semibold",
+        "pl-2 text-right sm:pl-3",
         Decimal.negative?(@category.left) && "text-negative"
       ]}>
         {money(@category.left)}
+      </td>
+      <td class="pl-2 text-right sm:pl-6">
+        <button
+          type="button"
+          phx-click="edit_category"
+          phx-value-id={@category.id}
+          aria-label={"Edit #{@category.name}"}
+          class="button-link"
+        >Edit</button>
       </td>
     </tr>
     """

@@ -132,8 +132,8 @@ defmodule Sense.CsvImport do
     end
   end
 
-  def unknown_categories(transactions) do
-    known = MapSet.new(Categories.list(), &String.downcase(&1.name))
+  def unknown_categories(user_id, transactions) do
+    known = MapSet.new(Categories.list(user_id), &String.downcase(&1.name))
 
     transactions
     |> Enum.map(& &1.category)
@@ -178,11 +178,11 @@ defmodule Sense.CsvImport do
   Adds the new transactions, and copies the category and notes to the ones that
   already exist. Then runs the rules on the new ones. Returns the import's id.
   """
-  def import(account_id, transactions) do
+  def import(user_id, account_id, transactions) do
     Repo.transact(
       fn ->
-        create_categories(unknown_categories(transactions))
-        category_ids = Map.new(Categories.list(), &{String.downcase(&1.name), &1.id})
+        create_categories(user_id, unknown_categories(user_id, transactions))
+        category_ids = Map.new(Categories.list(user_id), &{String.downcase(&1.name), &1.id})
 
         {existing, new} =
           account_id
@@ -199,43 +199,59 @@ defmodule Sense.CsvImport do
         transaction_ids = insert_transactions(account_id, import_id, new)
         update_existing(existing)
 
-        if transaction_ids != [], do: Rules.run(transaction_ids)
+        if transaction_ids != [], do: Rules.run(user_id, transaction_ids)
         first_date = transactions |> Enum.map(& &1.date) |> Enum.min(Date)
         AccountHistory.changed_on(account_id, first_date)
-        AccountHistory.bring_up_to_date(account_id, Today.date())
+        AccountHistory.bring_up_to_date(account_id, Today.date(user_id))
         {:ok, import_id}
       end,
       timeout: :timer.minutes(2)
     )
   end
 
-  def list_imports do
-    Repo.rows!("""
-    select i.id::text, i.created_at, a.name as account_name, count(*) as transaction_count
-    from imports i
-    join accounts a on a.id = i.account_id
-    join transactions t on t.import_id = i.id and t.split_from_id is null
-    group by i.id, a.id
-    order by i.created_at desc
-    """)
+  def list_imports(user_id) do
+    Repo.rows!(
+      """
+      select i.id::text, i.created_at, a.name as account_name, count(*) as transaction_count
+      from imports i
+      join accounts a on a.id = i.account_id
+      join transactions t on t.import_id = i.id and t.split_from_id is null
+      where a.user_id = $1::text::uuid
+      group by i.id, a.id
+      order by i.created_at desc
+      """,
+      [user_id]
+    )
   end
 
   @doc "Deletes the transactions that an import added, and the import."
-  def undo(import_id) do
+  def undo(user_id, import_id) do
     Repo.transact(
       fn ->
         transactions =
           Repo.rows!(
-            "select id::text, account_id::text, date from transactions where import_id = $1::text::uuid and split_from_id is null",
-            [import_id]
+            """
+            select t.id::text, t.account_id::text, t.date
+            from transactions t
+            join accounts a on a.id = t.account_id
+            where a.user_id = $1::text::uuid and t.import_id = $2::text::uuid and t.split_from_id is null
+            """,
+            [user_id, import_id]
           )
 
         transactions |> Enum.map(& &1.id) |> TransactionEditing.delete_with_split_parts()
 
-        Repo.query!("delete from imports where id = $1::text::uuid", [import_id])
+        Repo.query!(
+          """
+          delete from imports i
+          using accounts a
+          where a.id = i.account_id and a.user_id = $1::text::uuid and i.id = $2::text::uuid
+          """,
+          [user_id, import_id]
+        )
 
         Enum.each(transactions, &AccountHistory.changed_on(&1.account_id, &1.date))
-        AccountHistory.bring_all_up_to_date(Today.date())
+        AccountHistory.bring_all_up_to_date(user_id, Today.date(user_id))
 
         {:ok, nil}
       end,
@@ -243,8 +259,9 @@ defmodule Sense.CsvImport do
     )
   end
 
-  defp create_categories(names) do
-    for name <- names, do: {:ok, _} = Categories.create(%{"name" => name, "color" => "#737373"})
+  defp create_categories(user_id, names) do
+    for name <- names,
+        do: {:ok, _} = Categories.create(user_id, %{"name" => name, "color" => "#737373"})
   end
 
   defp insert_import(account_id) do

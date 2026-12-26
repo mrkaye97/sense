@@ -13,7 +13,8 @@ defmodule Sense.Spending do
   from transactions t
   join accounts a on a.id = t.account_id
   left join categories c on c.id = t.category_id
-  where t.date between $1 and $2
+  where a.user_id = $3::text::uuid
+    and t.date between $1 and $2
     and not t.excluded
     and a.status = 'active'
     and t.kind not in ('funds_movement', 'cc_payment', 'one_time', 'investment_contribution')
@@ -30,7 +31,7 @@ defmodule Sense.Spending do
   Spending minus refunds, but at least zero, keyed by `{first_day_of_month, category_id}`.
   Uncategorized money in is income, not a refund.
   """
-  def net_spending_by_month_and_category(from, to) do
+  def net_spending_by_month_and_category(user_id, from, to) do
     """
     with reportable_transactions as (#{@reportable_transactions})
     select date_trunc('month', date::timestamp)::date as month,
@@ -40,16 +41,16 @@ defmodule Sense.Spending do
     where top_level_category_id is not null or amount > 0
     group by 1, 2
     """
-    |> Repo.rows!([from, to])
+    |> Repo.rows!([from, to, user_id])
     |> Map.new(&{{&1.month, &1.category_id}, &1.total})
   end
 
   @doc """
   Total spent from the first date up to and including each day. Refunds are
-  subtracted like in `net_spending_by_month_and_category/2`, so the last day of
+  subtracted like in `net_spending_by_month_and_category/3`, so the last day of
   a month adds up to the same total.
   """
-  def cumulative_daily_spending(from, to) do
+  def cumulative_daily_spending(user_id, from, to) do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions}),
@@ -65,11 +66,11 @@ defmodule Sense.Spending do
       group by date
       order by date
       """,
-      [from, to]
+      [from, to, user_id]
     )
   end
 
-  def pending_spending(from, to) do
+  def pending_spending(user_id, from, to) do
     [%{total: total}] =
       Repo.rows!(
         """
@@ -77,7 +78,7 @@ defmodule Sense.Spending do
         from (#{@pending_and_reportable_transactions}) pending_and_reportable
         where pending and amount > 0
         """,
-        [from, to]
+        [from, to, user_id]
       )
 
     total
@@ -87,7 +88,7 @@ defmodule Sense.Spending do
   Transactions without a category, and those where the classifier chose the
   category and nobody confirmed it.
   """
-  def list_transactions_to_review(from, to) do
+  def list_transactions_to_review(user_id, from, to) do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions})
@@ -99,7 +100,7 @@ defmodule Sense.Spending do
          or (t.category_set_by = 'bayes' and 'category_id' <> all(t.edited_fields))
       order by t.date desc, t.created_at desc, t.id desc
       """,
-      [from, to]
+      [from, to, user_id]
     )
   end
 
@@ -107,7 +108,7 @@ defmodule Sense.Spending do
   A category with more refunds than spending counts as income. Uncategorized
   money in is income, not a refund.
   """
-  def monthly_income_and_expenses(from, to) do
+  def monthly_income_and_expenses(user_id, from, to) do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions}),
@@ -124,7 +125,23 @@ defmodule Sense.Spending do
       group by month
       order by month
       """,
-      [from, to]
+      [from, to, user_id]
+    )
+  end
+
+  @doc """
+  What went in or out of each category. Money in is negative. Uncategorized money
+  in and out are two rows, because uncategorized money in is income, not a refund.
+  """
+  def totals_by_category(user_id, from, to) do
+    Repo.rows!(
+      """
+      with reportable_transactions as (#{@reportable_transactions})
+      select category_id::text, top_level_category_id::text, sum(amount) as total
+      from reportable_transactions
+      group by category_id, top_level_category_id, category_id is null and amount < 0
+      """,
+      [from, to, user_id]
     )
   end
 
@@ -133,7 +150,7 @@ defmodule Sense.Spending do
   median month times twelve, without family gifts. Money back in a spending
   category lowers spending.
   """
-  def yearly_income_and_spending(from, to) do
+  def yearly_income_and_spending(user_id, from, to) do
     [totals] =
       Repo.rows!(
         """
@@ -155,7 +172,7 @@ defmodule Sense.Spending do
                coalesce(sum(amount) filter (where not is_income), 0) as spending
         from classified
         """,
-        [from, to]
+        [from, to, user_id]
       )
 
     totals

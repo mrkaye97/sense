@@ -9,12 +9,16 @@ defmodule Sense.Budgets do
   @zero Decimal.new(0)
 
   @doc "The month's budget, or nil when it hasn't been set up."
-  def get(month) do
-    budgets = list_until(month)
+  def get(user_id, month) do
+    budgets = list_until(user_id, month)
 
     if budgets != [] and List.last(budgets).month == month do
       spending =
-        Spending.net_spending_by_month_and_category(hd(budgets).month, Date.end_of_month(month))
+        Spending.net_spending_by_month_and_category(
+          user_id,
+          hd(budgets).month,
+          Date.end_of_month(month)
+        )
 
       budget = List.last(budgets)
       carried_over = carried_over(budgets, spending)
@@ -42,6 +46,22 @@ defmodule Sense.Budgets do
       }
     end
   end
+
+  @doc "All budgets that are set up, newest first, without amounts."
+  def list(user_id) do
+    Repo.rows!(
+      "select id::text, month from budgets where user_id = $1::text::uuid order by month desc",
+      [user_id]
+    )
+  end
+
+  def totals(budget) do
+    spent = Decimal.add(sum(budget.categories, :spent), budget.uncategorized_spent)
+    budgeted = sum(budget.categories, :available)
+    %{spent: spent, budgeted: budgeted, left: Decimal.sub(budgeted, spent)}
+  end
+
+  defp sum(categories, field), do: Enum.reduce(categories, @zero, &Decimal.add(&1[field], &2))
 
   def used?(category) do
     Enum.any?([category.budgeted, category.carried_over, category.spent], &Decimal.positive?/1)
@@ -89,15 +109,15 @@ defmodule Sense.Budgets do
   end
 
   @doc "Sets up a month with the amounts of the latest month before it."
-  def create(month) do
+  def create(user_id, month) do
     Repo.transact(fn ->
       Repo.query!(
         """
-        insert into budgets (month, expected_income, created_at, updated_at)
-        values ($1, (select expected_income from budgets where id = (#{latest_budget_before_sql()})), now(), now())
-        on conflict (month) do nothing
+        insert into budgets (user_id, month, expected_income, created_at, updated_at)
+        values ($1::text::uuid, $2, (select expected_income from budgets where id = (#{latest_budget_before_sql()})), now(), now())
+        on conflict (user_id, month) do nothing
         """,
-        [month]
+        [user_id, month]
       )
 
       Repo.query!(
@@ -106,10 +126,10 @@ defmodule Sense.Budgets do
         select b.id, previous.category_id, previous.budgeted_spending, previous.rollover_enabled, now(), now()
         from budgets b
         join budget_categories previous on previous.budget_id = (#{latest_budget_before_sql()})
-        where b.month = $1
+        where b.user_id = $1::text::uuid and b.month = $2
         on conflict (budget_id, category_id) do nothing
         """,
-        [month]
+        [user_id, month]
       )
 
       {:ok, nil}
@@ -130,7 +150,10 @@ defmodule Sense.Budgets do
     Repo.query!(
       """
       insert into budget_categories (budget_id, category_id, budgeted_spending, created_at, updated_at)
-      values ($1::text::uuid, $2::text::uuid, $3, now(), now())
+      select b.id, c.id, $3, now(), now()
+      from budgets b
+      join categories c on c.user_id = b.user_id
+      where b.id = $1::text::uuid and c.id = $2::text::uuid
       on conflict (budget_id, category_id) do update
       set budgeted_spending = excluded.budgeted_spending, updated_at = now()
       """,
@@ -145,7 +168,7 @@ defmodule Sense.Budgets do
       insert into budget_categories (budget_id, category_id, budgeted_spending, rollover_enabled, created_at, updated_at)
       select later.id, $2::text::uuid, 0, $3, now(), now()
       from budgets b
-      join budgets later on later.month >= b.month
+      join budgets later on later.user_id = b.user_id and later.month >= b.month
       where b.id = $1::text::uuid
       on conflict (budget_id, category_id) do update
       set rollover_enabled = excluded.rollover_enabled, updated_at = now()
@@ -157,24 +180,24 @@ defmodule Sense.Budgets do
   defp latest_budget_before_sql do
     """
     select id from budgets
-    where month < $1
+    where user_id = $1::text::uuid and month < $2
     order by month desc
     limit 1
     """
   end
 
-  defp list_until(month) do
+  defp list_until(user_id, month) do
     """
     select b.id::text, b.month, b.expected_income,
            c.id::text as category_id, c.name, c.color,
            coalesce(bc.budgeted_spending, 0) as budgeted, coalesce(bc.rollover_enabled, false) as carries_over
     from budgets b
-    join categories c on c.parent_id is null
+    join categories c on c.user_id = b.user_id and c.parent_id is null
     left join budget_categories bc on bc.budget_id = b.id and bc.category_id = c.id
-    where b.month <= $1
+    where b.user_id = $1::text::uuid and b.month <= $2
     order by b.month, coalesce(bc.budgeted_spending, 0) desc, lower(c.name)
     """
-    |> Repo.rows!([month])
+    |> Repo.rows!([user_id, month])
     |> Enum.chunk_by(& &1.month)
     |> Enum.map(fn [first | _] = rows ->
       %{

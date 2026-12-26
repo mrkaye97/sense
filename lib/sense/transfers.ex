@@ -31,7 +31,8 @@ defmodule Sense.Transfers do
        and other.account_id <> t.account_id
        and other.date between t.date - $2::int and t.date + $2::int
        and not other.excluded
-      join accounts a on a.id = other.account_id and a.status = 'active'
+      join accounts own on own.id = t.account_id
+      join accounts a on a.id = other.account_id and a.user_id = own.user_id and a.status = 'active'
       where t.id::text = $1
         and t.amount <> 0
         and not t.excluded
@@ -62,7 +63,10 @@ defmodule Sense.Transfers do
        and outflow.date between inflow.date - $1::int and inflow.date + $1::int
        and not outflow.excluded
       join accounts to_account on to_account.id = inflow.account_id and to_account.status = 'active'
-      join accounts from_account on from_account.id = outflow.account_id and from_account.status = 'active'
+      join accounts from_account
+        on from_account.id = outflow.account_id
+       and from_account.user_id = to_account.user_id
+       and from_account.status = 'active'
       where inflow.amount < 0
         and not inflow.excluded
         and from_account.type <> 'CreditCard'
@@ -139,7 +143,7 @@ defmodule Sense.Transfers do
     Repo.query!(
       """
       with sides as (
-        select outflow.id as outflow_id, inflow.id as inflow_id,
+        select outflow.id as outflow_id, inflow.id as inflow_id, from_account.user_id,
                case
                  when to_account.type = 'CreditCard' then 'cc_payment'::transaction_kind
                  when to_account.type = 'Investment' and from_account.type <> 'Investment'
@@ -160,7 +164,10 @@ defmodule Sense.Transfers do
       set kind = case when t.id = sides.inflow_id then 'funds_movement' else sides.outflow_kind end,
           category_id = case
             when t.id = sides.outflow_id and sides.outflow_kind = 'investment_contribution'
-              then coalesce(t.category_id, (select id from categories where name = 'Investment Contributions'))
+              then coalesce(t.category_id, (
+                select c.id from categories c
+                where c.user_id = sides.user_id and c.name = 'Investment Contributions'
+              ))
             else t.category_id
           end,
           updated_at = now()

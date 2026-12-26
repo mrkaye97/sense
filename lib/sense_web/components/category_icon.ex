@@ -26,6 +26,7 @@ defmodule SenseWeb.CategoryIcon do
       "M4 11V9a3 3 0 0 1 3-3h12M16 3l3 3-3 3M20 13v2a3 3 0 0 1-3 3H5M8 21l-3-3 3-3",
     "Taxes" => "M6 3h9l4 4v14H6zM9 17l6-7M9.5 10.5h.01M14.5 16.5h.01",
     "Transportation" => "M5 5h14v12H5zM5 11h14M8 17v2.5M16 17v2.5M8.5 14h.01M15.5 14h.01",
+    "Transfer" => "M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4",
     "Travel" => "M3 13l18-8-6 16-3-7zM12 14l9-9",
     "Utilities" => "M13 3L5 14h6l-1 7 8-11h-6z"
   }

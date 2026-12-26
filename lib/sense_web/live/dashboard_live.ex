@@ -15,13 +15,13 @@ defmodule SenseWeb.DashboardLive do
   }
 
   alias Sense.Transactions.Filters
-  alias SenseWeb.Period
+  alias SenseWeb.{Period, TransactionModal}
 
   @review_limit 6
   @recent_limit 8
 
   def handle_params(params, _uri, socket) do
-    today = Today.date()
+    today = Today.date(socket.assigns.user_id)
     month = month_from_params(params, today)
 
     {:noreply,
@@ -35,14 +35,19 @@ defmodule SenseWeb.DashboardLive do
        previous_month: Date.shift(month, month: -1),
        is_current_month: month == Date.beginning_of_month(today),
        shows_all_to_review: false,
-       chosen_category_ids: %{}
+       chosen_category_ids: %{},
+       editing_id: nil
      )
      |> load()}
   end
 
   def handle_event("create_budget", _params, socket) do
-    Budgets.create(socket.assigns.month)
+    Budgets.create(socket.assigns.user_id, socket.assigns.month)
     {:noreply, load(socket)}
+  end
+
+  def handle_event("edit_transaction", %{"id" => id}, socket) do
+    {:noreply, assign(socket, editing_id: id)}
   end
 
   def handle_event("show_all_to_review", _params, socket) do
@@ -64,32 +69,45 @@ defmodule SenseWeb.DashboardLive do
     |> Enum.reject(fn {_transaction_id, category_id} -> category_id == "" end)
     |> Enum.group_by(&elem(&1, 1), &elem(&1, 0))
     |> Enum.each(fn {category_id, transaction_ids} ->
-      TransactionEditing.set_category(transaction_ids, category_id)
+      TransactionEditing.set_category(socket.assigns.user_id, transaction_ids, category_id)
     end)
 
     {:noreply, socket |> assign(chosen_category_ids: category_ids) |> load()}
   end
 
+  def handle_info({TransactionModal, {:edit, id}}, socket) do
+    {:noreply, assign(socket, editing_id: id)}
+  end
+
+  def handle_info({TransactionModal, :saved}, socket), do: {:noreply, load(socket)}
+
   defp load(socket) do
-    %{today: today, period: period, month: month, month_end: month_end} = socket.assigns
+    %{user_id: user_id, today: today, period: period} = socket.assigns
+    %{month: month, month_end: month_end} = socket.assigns
     previous_month = socket.assigns.previous_month
-    accounts = Accounts.list_open_accounts()
-    categories = Categories.list()
+    accounts = Accounts.list_open_accounts(user_id)
+    categories = Categories.list(user_id)
 
     assign(socket,
       accounts: accounts,
       net_worth: Accounts.net_worth(accounts),
-      net_worth_history: BalanceHistory.net_worth(Period.first_date(period, today), today),
-      spending: Spending.cumulative_daily_spending(month, month_end),
+      net_worth_history:
+        BalanceHistory.net_worth(user_id, Period.first_date(period, user_id, today), today),
+      spending: Spending.cumulative_daily_spending(user_id, month, month_end),
       previous_spending:
-        Spending.cumulative_daily_spending(previous_month, Date.end_of_month(previous_month)),
-      pending: Spending.pending_spending(month, month_end),
-      budget: Budgets.get(month),
-      months: Spending.monthly_income_and_expenses(Date.shift(month, month: -5), month_end),
+        Spending.cumulative_daily_spending(
+          user_id,
+          previous_month,
+          Date.end_of_month(previous_month)
+        ),
+      pending: Spending.pending_spending(user_id, month, month_end),
+      budget: Budgets.get(user_id, month),
+      months:
+        Spending.monthly_income_and_expenses(user_id, Date.shift(month, month: -5), month_end),
       categories: categories,
       categories_by_id: Map.new(categories, &{&1.id, &1}),
-      to_review: Spending.list_transactions_to_review(month, month_end),
-      recent: Transactions.list(%Filters{from: month, to: month_end}, @recent_limit, 0)
+      to_review: Spending.list_transactions_to_review(user_id, month, month_end),
+      recent: Transactions.list(user_id, %Filters{from: month, to: month_end}, @recent_limit, 0)
     )
   end
 
@@ -130,60 +148,23 @@ defmodule SenseWeb.DashboardLive do
           />
           <.recent_transactions :if={@to_review == []} transactions={@recent} />
           <.income_and_expenses months={@months} />
+          <.net_worth
+            net_worth={@net_worth}
+            history={@net_worth_history}
+            accounts={@accounts}
+            period={@period}
+            month={@month}
+          />
         </div>
       </div>
-
-      <div class="mt-12 grid grid-cols-1 gap-x-12 gap-y-9 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <section>
-          <header class="flex flex-wrap items-end justify-between gap-2">
-            <div>
-              <h2 class="text-base font-semibold">Net worth</h2>
-              <p class="text-2xl font-semibold">{money(@net_worth)}</p>
-              <p class="text-muted">
-                {signed_money(change(@net_worth_history))} since {short_date(
-                  hd(@net_worth_history).date
-                )}
-              </p>
-            </div>
-            <.period_links selected={@period} path_for={&dashboard_path(&1, @month)} />
-          </header>
-          <.line_chart
-            id="net-worth-chart"
-            label="Net worth over time"
-            class="mt-5 h-28"
-            lines={[
-              %{points: Enum.map(@net_worth_history, &balance_point/1), class: "text-investments"}
-            ]}
-          />
-        </section>
-        <section aria-label="Accounts" class="gap-x-10 sm:columns-2">
-          <table
-            :for={{type, accounts} <- accounts_by_type(@accounts)}
-            class="mb-5 w-full break-inside-avoid"
-          >
-            <thead>
-              <tr>
-                <th class="pb-1 text-left font-semibold">
-                  <span class={["mr-2 inline-block size-2.5 rounded-xs", account_type_color(type)]}></span>{account_type(
-                    type
-                  )}
-                </th>
-                <td class="pb-1 text-right font-semibold">
-                  {money(total(accounts, &account_value/1))}
-                </td>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={account <- accounts}>
-                <td class="py-1 pl-4.5">
-                  <.link navigate={~p"/accounts/#{account.id}"} class="hover:underline">{account.name}</.link>
-                </td>
-                <td class="py-1 text-right text-muted">{money(account_value(account))}</td>
-              </tr>
-            </tbody>
-          </table>
-        </section>
-      </div>
+      <.live_component
+        :if={@editing_id}
+        module={TransactionModal}
+        id="transaction-modal"
+        user_id={@user_id}
+        transaction_id={@editing_id}
+        categories={@categories}
+      />
     </Layouts.app>
     """
   end
@@ -219,9 +200,9 @@ defmodule SenseWeb.DashboardLive do
       <dl class="mb-5 flex flex-wrap items-end gap-x-8 gap-y-4">
         <div>
           <dt class="text-muted">Spent</dt>
-          <dd class="text-5xl font-semibold tracking-tight proportional-nums">{money(@spent)}</dd>
+          <dd class="text-5xl tracking-tight proportional-nums">{money(@spent)}</dd>
           <dd class="mt-1 text-muted">
-            <span class={["font-semibold", Decimal.negative?(@difference) && "text-positive"]}>{money(
+            <span class={Decimal.negative?(@difference) && "text-positive"}>{money(
               Decimal.abs(@difference)
             )} {if Decimal.negative?(@difference), do: "less", else: "more"}</span>
             than {if @days_left, do: "by this day "}in {Calendar.strftime(@previous_month, "%B")}
@@ -310,7 +291,7 @@ defmodule SenseWeb.DashboardLive do
             <td class="py-1.5 pr-4">
               <.link
                 navigate={category_path(category.id, @month)}
-                class="flex items-center gap-2.5 font-medium hover:underline"
+                class="flex items-center gap-2.5 hover:underline"
               >
                 <.category_icon name={category.name} color={category.color} />{category.name}
               </.link>
@@ -318,7 +299,7 @@ defmodule SenseWeb.DashboardLive do
             <td class="w-1/4 pr-3 sm:pr-6"><.budget_bar category={category} /></td>
             <td class="text-right">{money(category.spent)}</td>
             <td class={[
-              "pl-3 text-right font-semibold",
+              "pl-3 text-right",
               Decimal.negative?(category.left) && "text-negative"
             ]}>
               {money(category.left)}
@@ -331,7 +312,7 @@ defmodule SenseWeb.DashboardLive do
             <td class="py-1.5 pr-4" colspan="2">
               <.link
                 navigate={category_path("uncategorized", @month)}
-                class="flex items-center gap-2.5 font-medium hover:underline"
+                class="flex items-center gap-2.5 hover:underline"
               >
                 <.category_icon />Uncategorized
               </.link>
@@ -384,11 +365,11 @@ defmodule SenseWeb.DashboardLive do
       </p>
       <form id="review" phx-change="choose_categories" phx-submit="confirm_categories">
         <ul>
-          <li :for={row <- @rows} id={"review-#{row.id}"} class="flex gap-3 py-2">
+          <li :for={row <- @rows} id={"review-#{row.id}"} class="relative flex gap-3 py-2">
             <.category_icon {top_level_category(@categories_by_id, row.chosen_category_id)} />
             <div class="min-w-0 flex-1 space-y-1.5">
               <.transaction_summary transaction={row} />
-              <div class="flex gap-2">
+              <div class="relative z-1 flex gap-2">
                 <.category_select
                   name={"category_ids[#{row.id}]"}
                   label={"Category for #{row.name}"}
@@ -401,7 +382,7 @@ defmodule SenseWeb.DashboardLive do
                   value={row.id}
                   disabled={row.chosen_category_id == ""}
                   aria-label={"Confirm #{row.name}"}
-                  class="cursor-pointer rounded-md bg-highlight px-3 font-medium text-accent disabled:cursor-default disabled:bg-line disabled:text-muted"
+                  class="cursor-pointer rounded-md bg-highlight px-3 text-accent disabled:cursor-default disabled:bg-line disabled:text-muted"
                 >Confirm</button>
               </div>
             </div>
@@ -429,8 +410,19 @@ defmodule SenseWeb.DashboardLive do
       <:actions><.all_transactions_link /></:actions>
       <p class="-mt-2 mb-2 text-muted">Nothing left to review.</p>
       <ul>
-        <li :for={transaction <- @transactions} class="flex items-center gap-3 py-2">
-          <.category_icon name={transaction.category_name} color={transaction.category_color} />
+        <li
+          :for={transaction <- @transactions}
+          class="relative flex items-center gap-3 py-2 hover:bg-raised"
+        >
+          <.category_icon
+            name={
+              if(TransactionEditing.transfer?(transaction),
+                do: "Transfer",
+                else: transaction.category_name
+              )
+            }
+            color={transaction.category_color}
+          />
           <div class="min-w-0 flex-1"><.transaction_summary transaction={transaction} /></div>
         </li>
       </ul>
@@ -450,12 +442,21 @@ defmodule SenseWeb.DashboardLive do
     ~H"""
     <div class="flex justify-between gap-3">
       <div class="min-w-0">
-        <p class="truncate font-semibold" title={@transaction.name}>{@transaction.name}</p>
+        <p class="truncate" title={@transaction.name}>
+          <button
+            type="button"
+            phx-click="edit_transaction"
+            phx-value-id={@transaction.id}
+            class="cursor-pointer after:absolute after:inset-0"
+          >{@transaction.name}</button>
+        </p>
         <p class="truncate text-xs text-muted">
-          {Calendar.strftime(@transaction.date, "%b %-d")} · {@transaction.account_name}
+          {Calendar.strftime(@transaction.date, "%b %-d")} · {@transaction.account_name}<span :if={
+            @transaction[:pending]
+          }> · pending</span>
         </p>
       </div>
-      <p class="font-semibold">
+      <p>
         {if Decimal.negative?(@transaction.amount),
           do: signed_money(Decimal.negate(@transaction.amount)),
           else: money(@transaction.amount)}
@@ -507,6 +508,46 @@ defmodule SenseWeb.DashboardLive do
     """
   end
 
+  attr :net_worth, Decimal, required: true
+  attr :history, :list, required: true
+  attr :accounts, :list, required: true
+  attr :period, :string, required: true
+  attr :month, Date, required: true
+
+  defp net_worth(assigns) do
+    ~H"""
+    <.section title="Net worth">
+      <:actions><.period_links selected={@period} path_for={&dashboard_path(&1, @month)} /></:actions>
+      <p class="text-2xl">{money(@net_worth)}</p>
+      <p class="text-muted">
+        {signed_money(change(@history))} since {short_date(hd(@history).date)}
+      </p>
+      <.line_chart
+        id="net-worth-chart"
+        label="Net worth over time"
+        class="mt-5 h-28"
+        lines={[%{points: Enum.map(@history, &balance_point/1), class: "text-investments"}]}
+      />
+      <table :for={{type, accounts} <- accounts_by_type(@accounts)} class="mt-4 w-full">
+        <thead>
+          <tr>
+            <th class="py-1 text-left font-normal">{account_type(type)}</th>
+            <td class="py-1 text-right">{money(total(accounts, &Accounts.signed_balance/1))}</td>
+          </tr>
+        </thead>
+        <tbody class="text-muted">
+          <tr :for={account <- accounts}>
+            <td class="py-1">
+              <.link navigate={~p"/accounts/#{account.id}"} class="hover:text-text">{account.name}</.link>
+            </td>
+            <td class="py-1 text-right">{money(Accounts.signed_balance(account))}</td>
+          </tr>
+        </tbody>
+      </table>
+    </.section>
+    """
+  end
+
   defp month_from_params(params, today) do
     with month when is_binary(month) <- params["month"],
          {:ok, date} <- Date.from_iso8601(month <> "-01"),
@@ -549,15 +590,6 @@ defmodule SenseWeb.DashboardLive do
 
   defp accounts_by_type(accounts),
     do: Enum.chunk_by(accounts, & &1.type) |> Enum.map(&{hd(&1).type, &1})
-
-  defp account_type_color("Depository"), do: "bg-income"
-  defp account_type_color("Investment"), do: "bg-investments"
-  defp account_type_color("CreditCard"), do: "bg-expenses"
-
-  defp account_value(%{classification: "liability", balance: balance}),
-    do: Decimal.negate(balance)
-
-  defp account_value(%{balance: balance}), do: balance
 
   defp total(rows, amount), do: Enum.reduce(rows, Decimal.new(0), &Decimal.add(amount.(&1), &2))
 

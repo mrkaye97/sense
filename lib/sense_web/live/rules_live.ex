@@ -34,8 +34,8 @@ defmodule SenseWeb.RulesLive do
      socket
      |> assign(
        page_title: "Rules",
-       categories: Categories.list(),
-       accounts: Accounts.list_open_accounts(),
+       categories: Categories.list(socket.assigns.user_id),
+       accounts: Accounts.list_open_accounts(socket.assigns.user_id),
        type_labels: @type_labels,
        operator_labels: @operator_labels,
        message: nil,
@@ -61,7 +61,7 @@ defmodule SenseWeb.RulesLive do
   end
 
   def handle_event("edit", %{"id" => id}, socket),
-    do: {:noreply, start_editing(socket, Rules.get(id))}
+    do: {:noreply, start_editing(socket, Rules.get(socket.assigns.user_id, id))}
 
   def handle_event("cancel", _params, socket),
     do: {:noreply, assign(socket, editing: nil, error: nil)}
@@ -99,7 +99,7 @@ defmodule SenseWeb.RulesLive do
   def handle_event("save", params, socket) do
     rule = rule_from_params(params, socket.assigns.editing)
 
-    case Rules.save(rule) do
+    case Rules.save(socket.assigns.user_id, rule) do
       {:ok, _} ->
         {:noreply, socket |> assign(editing: nil, error: nil, message: "Rule saved.") |> load()}
 
@@ -115,16 +115,16 @@ defmodule SenseWeb.RulesLive do
   end
 
   def handle_event("delete", %{"id" => id}, socket) do
-    {:ok, _} = Rules.delete(id)
+    Rules.delete(socket.assigns.user_id, id)
     {:noreply, socket |> assign(editing: nil) |> load()}
   end
 
   def handle_event("run", _params, socket) do
-    changes = Rules.run()
+    changes = Rules.run(socket.assigns.user_id)
     {:noreply, assign(socket, message: "Made #{changes |> Map.values() |> Enum.sum()} changes.")}
   end
 
-  defp load(socket), do: assign(socket, rules: Rules.list())
+  defp load(socket), do: assign(socket, rules: Rules.list(socket.assigns.user_id))
 
   defp new_rule(socket, name, actions) do
     %{
@@ -154,7 +154,7 @@ defmodule SenseWeb.RulesLive do
 
     count =
       if rule.groups != [] and rule.groups |> List.flatten() |> Enum.all?(complete?),
-        do: rule |> Rules.matching_transaction_ids() |> MapSet.size()
+        do: socket.assigns.user_id |> Rules.matching_transaction_ids(rule) |> MapSet.size()
 
     assign(socket, match_count: count)
   end
@@ -279,7 +279,7 @@ defmodule SenseWeb.RulesLive do
             :if={@editing == nil or @editing.id != rule.id}
             class={["flex items-baseline gap-3 py-1.5", not rule.active && "text-faint"]}
           >
-            <span class="w-6 shrink-0 text-right text-muted">{rule.position}</span>
+            <span class="w-5 shrink-0 text-muted">{rule.position}</span>
             <p class="min-w-0">
               <span>{describe_conditions(rule, assigns)}</span>
               <span class={rule.active && "text-muted"}> → {Enum.map_join(
@@ -422,7 +422,7 @@ defmodule SenseWeb.RulesLive do
         />
         <span :if={@match_count} class="text-muted">Matches {@match_count} transactions</span>
         <.error_message message={@error} />
-        <span class="ml-auto flex items-center gap-3">
+        <span class="ml-auto flex items-center gap-2">
           <button
             :if={@editing.id}
             type="button"
@@ -431,7 +431,7 @@ defmodule SenseWeb.RulesLive do
             data-confirm="Delete this rule?"
             class="button-link text-negative"
           >Delete</button>
-          <button type="button" phx-click="cancel" class="button-link">Cancel</button>
+          <button type="button" phx-click="cancel" class="button">Cancel</button>
           <button class="button-primary">Save</button>
         </span>
       </div>

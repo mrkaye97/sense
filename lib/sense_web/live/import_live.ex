@@ -10,8 +10,8 @@ defmodule SenseWeb.ImportLive do
      socket
      |> assign(
        page_title: "Import",
-       accounts: Accounts.list_open_accounts(),
-       imports: CsvImport.list_imports(),
+       accounts: Accounts.list_open_accounts(socket.assigns.user_id),
+       imports: CsvImport.list_imports(socket.assigns.user_id),
        columns: @columns
      )
      |> reset()
@@ -69,35 +69,36 @@ defmodule SenseWeb.ImportLive do
         money_in_is_positive: params["money_in_is_positive"] == "true"
       })
 
+    account = Enum.find(socket.assigns.accounts, &(&1.id == params["account_id"]))
+
     {:noreply,
      socket
-     |> assign(
-       settings: settings,
-       account_id: if(params["account_id"] != "", do: params["account_id"])
-     )
+     |> assign(settings: settings, account_id: account && account.id)
      |> preview()}
   end
 
   def handle_event("cancel", _params, socket), do: {:noreply, reset(socket)}
 
   def handle_event("import", _params, socket) do
-    %{preview: preview, account_id: account_id} = socket.assigns
-    {:ok, _} = CsvImport.import(account_id, Enum.map(preview.matched, &elem(&1, 0)))
+    %{user_id: user_id, preview: preview, account_id: account_id} = socket.assigns
+    {:ok, _} = CsvImport.import(user_id, account_id, Enum.map(preview.matched, &elem(&1, 0)))
 
     {:noreply,
      socket
      |> reset()
      |> assign(
-       imports: CsvImport.list_imports(),
+       imports: CsvImport.list_imports(socket.assigns.user_id),
        message: "Added #{preview.new_count} transactions."
      )}
   end
 
   def handle_event("undo", %{"id" => id}, socket) do
-    {:ok, _} = CsvImport.undo(id)
+    {:ok, _} = CsvImport.undo(socket.assigns.user_id, id)
 
     {:noreply,
-     socket |> reset() |> assign(imports: CsvImport.list_imports(), message: "Import undone.")}
+     socket
+     |> reset()
+     |> assign(imports: CsvImport.list_imports(socket.assigns.user_id), message: "Import undone.")}
   end
 
   defp preview(socket) do
@@ -114,7 +115,7 @@ defmodule SenseWeb.ImportLive do
         matched: matched,
         errors: errors,
         new_count: Enum.count(matched, fn {_, existing_id} -> existing_id == nil end),
-        unknown_categories: CsvImport.unknown_categories(transactions)
+        unknown_categories: CsvImport.unknown_categories(socket.assigns.user_id, transactions)
       }
     )
   end
@@ -143,7 +144,7 @@ defmodule SenseWeb.ImportLive do
 
       <div :if={@file}>
         <form id="import-settings" phx-change="change_settings" phx-submit="import">
-          <div class="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <div class="mb-5 grid grid-cols-2 gap-4 sm:grid-cols-4">
             <.setting label="Account">
               <select name="account_id" required class="field w-full">
                 <option value="">Choose an account</option>
@@ -204,25 +205,33 @@ defmodule SenseWeb.ImportLive do
             <li :for={{number, message} <- Enum.take(@preview.errors, 3)}>Row {number}: {message}</li>
           </ul>
 
-          <div class="mb-3 flex items-center gap-3">
+          <div class="mb-3 flex items-center gap-2">
             <button class="button-primary" phx-disable-with="Importing…">Import</button>
-            <button type="button" phx-click="cancel" class="button-link">Cancel</button>
+            <button type="button" phx-click="cancel" class="button">Cancel</button>
           </div>
         </form>
 
         <table class="mt-7 mb-9 w-full">
-          <caption class="pb-1 text-left text-base font-semibold">The first rows</caption>
+          <caption class="pb-1 text-left text-base font-medium">The first rows</caption>
+          <thead>
+            <tr class="text-left text-muted">
+              <th class="w-40 pb-1 font-normal">Date</th>
+              <th class="pb-1 font-normal">Name</th>
+              <th class="hidden pb-1 font-normal sm:table-cell">Category</th>
+              <th class="pb-1 text-right font-normal">Amount</th>
+            </tr>
+          </thead>
           <tbody>
             <tr
               :for={{transaction, existing_id} <- Enum.take(@preview.matched, 10)}
               class={existing_id && "text-muted"}
             >
               <td class="py-1.5 pr-3 whitespace-nowrap text-muted">{short_date(transaction.date)}</td>
-              <td class="py-1.5 pr-3 font-medium">
+              <td class="py-1.5 pr-3">
                 {transaction.name}<span :if={existing_id} class="ml-1 text-xs">already in this account</span>
               </td>
               <td class="hidden py-1.5 pr-3 sm:table-cell">{transaction.category}</td>
-              <td class="py-1.5 text-right font-medium">
+              <td class="py-1.5 text-right">
                 {transaction.amount |> Decimal.negate() |> signed_money()}
               </td>
             </tr>
@@ -234,7 +243,7 @@ defmodule SenseWeb.ImportLive do
         <ul>
           <li :for={import <- @imports} class="flex gap-4 py-1.5">
             <span class="text-muted">{short_date(import.created_at)}</span>
-            <span class="font-medium">{import.account_name}</span>
+            <span>{import.account_name}</span>
             <span class="ml-auto">{import.transaction_count} transactions</span>
             <button
               type="button"

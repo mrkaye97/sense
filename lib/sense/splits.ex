@@ -5,12 +5,13 @@ defmodule Sense.Splits do
   still use it.
   """
 
-  alias Sense.{Repo, TransactionEditing}
+  alias Sense.{Categories, Repo, TransactionEditing}
 
   def list_parts(transaction_id) do
     Repo.rows!(
       """
-      select t.id::text, t.name, t.amount, t.date, t.excluded, t.category_id::text, c.name as category_name
+      select t.id::text, t.name, t.amount, t.date, t.excluded, t.category_id::text,
+             c.name as category_name, c.color as category_color
       from transactions t
       left join categories c on c.id = t.category_id
       where t.split_from_id::text = $1
@@ -30,13 +31,13 @@ defmodule Sense.Splits do
   Replaces the transaction's parts. Each part has a name, an amount, a category,
   whether it's excluded, and a date. The amounts must add up to the original.
   """
-  def split(transaction_id, parts) do
+  def split(user_id, transaction_id, parts) do
     Repo.transact(fn ->
       TransactionEditing.lock_transactions([transaction_id])
-      transaction = TransactionEditing.get(transaction_id)
+      transaction = TransactionEditing.get(user_id, transaction_id)
 
       with :ok <- check_splittable(transaction),
-           :ok <- check_parts(parts, transaction.amount),
+           :ok <- check_parts(user_id, parts, transaction.amount),
            :ok <- delete_parts(transaction_id) do
         Enum.each(parts, &insert_part(transaction_id, &1))
 
@@ -51,9 +52,9 @@ defmodule Sense.Splits do
   end
 
   @doc "Divides a yearly charge into one part for each month of its year."
-  def spread_over_year(transaction_id) do
-    transaction = TransactionEditing.get(transaction_id)
-    split(transaction_id, monthly_parts(transaction))
+  def spread_over_year(user_id, transaction_id) do
+    transaction = TransactionEditing.get(user_id, transaction_id)
+    split(user_id, transaction_id, monthly_parts(transaction))
   end
 
   def monthly_parts(transaction) do
@@ -90,14 +91,24 @@ defmodule Sense.Splits do
     if splittable?(transaction), do: :ok, else: {:error, "This transaction can't be split."}
   end
 
-  defp check_parts(parts, total) do
+  defp check_parts(user_id, parts, total) do
     sum = Enum.reduce(parts, Decimal.new(0), &Decimal.add(&1.amount, &2))
 
     cond do
-      length(parts) < 2 -> {:error, "Add at least two parts."}
-      Enum.any?(parts, &(String.trim(&1.name) == "")) -> {:error, "Give every part a name."}
-      not Decimal.equal?(sum, total) -> {:error, "The parts must add up to the original amount."}
-      true -> :ok
+      length(parts) < 2 ->
+        {:error, "Add at least two parts."}
+
+      Enum.any?(parts, &(String.trim(&1.name) == "")) ->
+        {:error, "Give every part a name."}
+
+      not Decimal.equal?(sum, total) ->
+        {:error, "The parts must add up to the original amount."}
+
+      not Categories.all_allowed?(user_id, Enum.map(parts, & &1.category_id)) ->
+        {:error, "Choose a category from the list."}
+
+      true ->
+        :ok
     end
   end
 

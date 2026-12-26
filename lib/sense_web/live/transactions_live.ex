@@ -3,7 +3,7 @@ defmodule SenseWeb.TransactionsLive do
 
   alias Sense.{Accounts, Categories, TransactionEditing, Transactions}
   alias Sense.Transactions.Filters
-  alias SenseWeb.{PageNumber, TransactionPanel}
+  alias SenseWeb.{PageNumber, TransactionModal}
 
   @page_size 100
 
@@ -11,8 +11,8 @@ defmodule SenseWeb.TransactionsLive do
     {:ok,
      assign(socket,
        page_title: "Transactions",
-       accounts: Accounts.list_open_accounts(),
-       categories: Categories.list(),
+       accounts: Accounts.list_open_accounts(socket.assigns.user_id),
+       categories: Categories.list(socket.assigns.user_id),
        editing_id: nil
      )}
   end
@@ -29,11 +29,11 @@ defmodule SenseWeb.TransactionsLive do
   end
 
   defp load_transactions(socket) do
-    %{filters: filters, page: page} = socket.assigns
-    transactions = Transactions.list(filters, @page_size + 1, (page - 1) * @page_size)
+    %{user_id: user_id, filters: filters, page: page} = socket.assigns
+    transactions = Transactions.list(user_id, filters, @page_size + 1, (page - 1) * @page_size)
 
     assign(socket,
-      totals: Transactions.totals(filters),
+      totals: Transactions.totals(user_id, filters),
       transactions: Enum.take(transactions, @page_size),
       has_next_page: length(transactions) > @page_size
     )
@@ -52,8 +52,13 @@ defmodule SenseWeb.TransactionsLive do
     {:noreply, update(socket, :selected_ids, &MapSet.symmetric_difference(&1, MapSet.new([id])))}
   end
 
-  def handle_event("select_page", _params, socket) do
-    {:noreply, assign(socket, selected_ids: MapSet.new(socket.assigns.transactions, & &1.id))}
+  def handle_event("toggle_page", _params, socket) do
+    page_ids = MapSet.new(socket.assigns.transactions, & &1.id)
+
+    selected_ids =
+      if socket.assigns.selected_ids == page_ids, do: MapSet.new(), else: page_ids
+
+    {:noreply, assign(socket, selected_ids: selected_ids)}
   end
 
   def handle_event("clear_selection", _params, socket) do
@@ -62,15 +67,16 @@ defmodule SenseWeb.TransactionsLive do
 
   def handle_event("set_category", %{"category_id" => category_id}, socket) do
     category_id = if category_id != "uncategorized", do: category_id
-    TransactionEditing.set_category(MapSet.to_list(socket.assigns.selected_ids), category_id)
+    %{user_id: user_id, selected_ids: selected_ids} = socket.assigns
+    TransactionEditing.set_category(user_id, MapSet.to_list(selected_ids), category_id)
     {:noreply, socket |> assign(selected_ids: MapSet.new()) |> load_transactions()}
   end
 
-  def handle_info({TransactionPanel, {:edit, id}}, socket) do
+  def handle_info({TransactionModal, {:edit, id}}, socket) do
     {:noreply, assign(socket, editing_id: id)}
   end
 
-  def handle_info({TransactionPanel, :saved}, socket), do: {:noreply, load_transactions(socket)}
+  def handle_info({TransactionModal, :saved}, socket), do: {:noreply, load_transactions(socket)}
 
   def render(assigns) do
     ~H"""
@@ -135,12 +141,6 @@ defmodule SenseWeb.TransactionsLive do
           patch={transactions_path(%Filters{sort: @filters.sort})}
           class="accent-link"
         >Clear filters</.link>
-        <button
-          :if={@transactions != [] and MapSet.size(@selected_ids) == 0}
-          type="button"
-          phx-click="select_page"
-          class="button-link ml-auto"
-        >Select page</button>
         <form
           :if={MapSet.size(@selected_ids) > 0}
           id="selected-transactions"
@@ -165,8 +165,9 @@ defmodule SenseWeb.TransactionsLive do
       />
       <.live_component
         :if={@editing_id}
-        module={TransactionPanel}
-        id="transaction-panel"
+        module={TransactionModal}
+        id="transaction-modal"
+        user_id={@user_id}
         transaction_id={@editing_id}
         categories={@categories}
       />

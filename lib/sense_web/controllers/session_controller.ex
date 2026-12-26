@@ -11,14 +11,21 @@ defmodule SenseWeb.SessionController do
         |> render(:new, email: email, error: "Invalid email or password.")
 
       user ->
-        conn
-        |> configure_session(renew: true)
-        |> clear_session()
-        |> put_session(:user_id, user.id)
-        |> put_session(:live_socket_id, live_socket_id(user.id))
-        |> redirect(to: ~p"/")
+        start_session(conn, user)
     end
   end
+
+  def start_session(conn, user) do
+    conn
+    |> configure_session(renew: true)
+    |> clear_session()
+    |> put_session(:user_id, user.id)
+    |> put_session(:live_socket_id, live_socket_id(user.id))
+    |> redirect(to: ~p"/")
+  end
+
+  @doc "The Sure app opens Sure's sign-in address to check that a server is there."
+  def redirect_from_sure_address(conn, _params), do: redirect(conn, to: ~p"/sign-in")
 
   def delete(conn, _params) do
     if user_id = get_session(conn, :user_id) do

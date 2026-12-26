@@ -4,7 +4,7 @@ defmodule SenseWeb.SessionHTML do
   def new(assigns) do
     ~H"""
     <main class="mx-auto mt-32 w-72">
-      <h1 class="mb-4 text-2xl font-bold">Sense</h1>
+      <h1 class="mb-4 text-2xl font-medium">Sense</h1>
       <p :if={@error} role="alert" class="mb-3 text-negative">{@error}</p>
       <form action={~p"/sign-in"} method="post" class="space-y-3">
         <input type="hidden" name="_csrf_token" value={get_csrf_token()} />

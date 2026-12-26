@@ -1,6 +1,8 @@
 defmodule SenseWeb.CoreComponents do
   use Phoenix.Component
 
+  alias Phoenix.LiveView.JS
+
   import SenseWeb.CategoryIcon
   import SenseWeb.Format
 
@@ -12,8 +14,8 @@ defmodule SenseWeb.CoreComponents do
 
   def page_header(assigns) do
     ~H"""
-    <header class="mb-4 flex items-center gap-3">
-      <h1 class="text-2xl font-bold">{@title}</h1>
+    <header class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+      <h1 class="text-2xl font-medium">{@title}</h1>
       {render_slot(@inner_block)}
       <div :if={@actions != []} class="ml-auto flex shrink-0 items-center gap-2">
         {render_slot(@actions)}
@@ -27,15 +29,24 @@ defmodule SenseWeb.CoreComponents do
 
   def month_links(assigns) do
     ~H"""
-    <nav aria-label="Month" class="flex gap-1">
-      <.link patch={@previous} aria-label="Previous month" class="rounded-md bg-line px-2.5 py-1">←</.link>
-      <.link :if={@next} patch={@next} aria-label="Next month" class="rounded-md bg-line px-2.5 py-1">→</.link>
+    <nav aria-label="Month" class="flex">
+      <.link
+        patch={@previous}
+        aria-label="Previous month"
+        class="px-2.5 py-1 text-muted hover:text-text"
+      >←</.link>
+      <.link
+        :if={@next}
+        patch={@next}
+        aria-label="Next month"
+        class="px-2.5 py-1 text-muted hover:text-text"
+      >→</.link>
     </nav>
     """
   end
 
   attr :label, :string, required: true
-  attr :value, :string, required: true
+  attr :value, :any, required: true, doc: "text or markup"
   attr :class, :any, default: nil, doc: "for the value"
   slot :inner_block, doc: "a note under the value"
 
@@ -43,7 +54,7 @@ defmodule SenseWeb.CoreComponents do
     ~H"""
     <div>
       <dt class="text-muted">{@label}</dt>
-      <dd class={["text-2xl font-semibold", @class]}>{@value}</dd>
+      <dd class={["text-2xl", @class]}>{@value}</dd>
       <dd :if={@inner_block != []} class="text-muted">{render_slot(@inner_block)}</dd>
     </div>
     """
@@ -52,25 +63,20 @@ defmodule SenseWeb.CoreComponents do
   attr :category, :map, required: true, doc: "a category of `Sense.Budgets.get/1`"
 
   def budget_bar(assigns) do
-    %{left: left, spent: spent, available: available} = assigns.category
-    is_over = Decimal.negative?(left)
+    is_over = Decimal.negative?(assigns.category.left)
 
     assigns =
       assign(assigns,
         is_over: is_over,
-        colored:
-          if(is_over,
-            do: percent_of(available, spent),
-            else: Budgets.percent_used(assigns.category)
-          )
+        filled: if(is_over, do: 100, else: Budgets.percent_used(assigns.category))
       )
 
     ~H"""
-    <div
-      class={["flex h-2 overflow-hidden rounded-full", @is_over && "bg-negative"]}
-      style={!@is_over && "background: color-mix(in srgb, #{@category.color} 25%, var(--color-line))"}
-    >
-      <div style={"width: #{@colored}%; background: color-mix(in srgb, #{@category.color} 50%, var(--color-faint))"}>
+    <div class="h-1.5 overflow-hidden rounded-full bg-line">
+      <div
+        class={["h-full", if(@is_over, do: "bg-negative", else: "bg-faint")]}
+        style={"width: #{@filled}%"}
+      >
       </div>
     </div>
     """
@@ -85,11 +91,69 @@ defmodule SenseWeb.CoreComponents do
     ~H"""
     <section class={@class}>
       <header class="mb-2 flex items-baseline justify-between gap-4">
-        <h2 class="text-base font-semibold">{@title}</h2>
+        <h2 class="text-base font-medium">{@title}</h2>
         {render_slot(@actions)}
       </header>
       {render_slot(@inner_block)}
     </section>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :target, :any, required: true, doc: "the live component that handles \"close\""
+  slot :icon
+  slot :subtitle
+  slot :inner_block, required: true
+
+  def modal(assigns) do
+    ~H"""
+    <dialog
+      id={@id}
+      aria-labelledby={"#{@id}-title"}
+      phx-hook=".Modal"
+      phx-mounted={JS.ignore_attributes("open")}
+      class="mx-auto mt-[min(6rem,8vh)] max-h-[84vh] w-[calc(100%-2rem)] max-w-120 overflow-y-auto rounded-xl border border-line bg-raised text-text backdrop:bg-black/60"
+    >
+      <div class="p-6 pt-5">
+        <header class="mb-4 flex items-start gap-3">
+          {render_slot(@icon)}
+          <div class="min-w-0 flex-1">
+            <h2 id={"#{@id}-title"} class="truncate text-base font-medium" title={@title}>
+              {@title}
+            </h2>
+            <p :if={@subtitle != []} class="text-muted">{render_slot(@subtitle)}</p>
+          </div>
+          <button
+            type="button"
+            phx-click="close"
+            phx-target={@target}
+            aria-label="Close"
+            class="button-link -mt-1 -mr-2 size-8 shrink-0 text-xl"
+          >×</button>
+        </header>
+        {render_slot(@inner_block)}
+      </div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Modal">
+        export default {
+          mounted() {
+            this.opener = document.activeElement
+            const close = () => this.pushEventTo(this.el, "close", {})
+            this.el.addEventListener("cancel", event => {
+              event.preventDefault()
+              close()
+            })
+            this.el.addEventListener("mousedown", event => {
+              if (event.target === this.el) close()
+            })
+            this.el.showModal()
+          },
+          destroyed() {
+            this.opener.focus()
+          }
+        }
+      </script>
+    </dialog>
     """
   end
 
@@ -98,12 +162,12 @@ defmodule SenseWeb.CoreComponents do
 
   def period_links(assigns) do
     ~H"""
-    <nav aria-label="Period" class="flex gap-1">
+    <nav aria-label="Period" class="flex gap-3.5 text-xs">
       <.link
         :for={{key, label} <- SenseWeb.Period.labels()}
         patch={@path_for.(key)}
         aria-current={key == @selected && "true"}
-        class="rounded-md px-2 py-1 text-muted hover:text-text aria-[current=true]:bg-line aria-[current=true]:font-medium aria-[current=true]:text-text"
+        class="py-1 text-muted hover:text-text aria-[current=true]:text-text"
       >{label}</.link>
     </nav>
     """
@@ -117,10 +181,18 @@ defmodule SenseWeb.CoreComponents do
     ~H"""
     <p :if={@entries == []} class="py-6 text-center text-muted">No transactions found.</p>
     <table :if={@entries != []} class="w-full table-fixed">
-      <thead class="max-sm:hidden">
+      <thead>
         <tr class="text-left text-muted">
-          <th :if={@selected_ids} class="w-7"><span class="sr-only">Select</span></th>
-          <th class="w-26 pb-1 font-normal">Date</th>
+          <th :if={@selected_ids} class="w-7 pb-1">
+            <input
+              type="checkbox"
+              id="select-page"
+              checked={Enum.all?(@entries, &(&1.id in @selected_ids))}
+              phx-click="toggle_page"
+              aria-label="Select all on this page"
+            />
+          </th>
+          <th class="hidden w-26 pb-1 font-normal sm:table-cell">Date</th>
           <th class="pb-1 font-normal">Name</th>
           <th class="hidden w-52 pb-1 font-normal sm:table-cell">Category</th>
           <th :if={@show_account} class="hidden w-48 pb-1 font-normal md:table-cell">Account</th>
@@ -128,7 +200,14 @@ defmodule SenseWeb.CoreComponents do
         </tr>
       </thead>
       <tbody>
-        <tr :for={entry <- @entries} class={["h-10.5", entry.excluded && "text-muted"]}>
+        <tr
+          :for={entry <- @entries}
+          class={[
+            "relative h-10.5",
+            entry.type == "Transaction" && "hover:bg-raised",
+            entry.excluded && "text-muted"
+          ]}
+        >
           <td :if={@selected_ids} class="w-7 py-1.5">
             <input
               type="checkbox"
@@ -137,6 +216,7 @@ defmodule SenseWeb.CoreComponents do
               phx-click="toggle_selected"
               phx-value-id={entry.id}
               aria-label={"Select #{entry.name}"}
+              class="relative z-1"
             />
           </td>
           <td class="hidden w-26 py-1.5 whitespace-nowrap text-muted sm:table-cell">
@@ -148,21 +228,26 @@ defmodule SenseWeb.CoreComponents do
               type="button"
               phx-click="edit_transaction"
               phx-value-id={entry.id}
-              class="cursor-pointer font-medium hover:underline"
+              class="cursor-pointer after:absolute after:inset-0"
             >{entry.name}</button>
             <span :if={entry.type != "Transaction"}>{entry.name}</span>
             <span :for={note <- entry_notes(entry)} class="ml-1 text-xs text-muted">{note}</span>
             <p class="truncate text-xs text-muted sm:hidden">
-              {[short_date(entry.date), entry.category_name] |> Enum.filter(& &1) |> Enum.join(" · ")}
+              {[short_date(entry.date), entry_category(entry)]
+              |> Enum.filter(& &1)
+              |> Enum.join(" · ")}
             </p>
           </td>
           <td class="hidden truncate py-1.5 pr-3 sm:table-cell">
-            <.category name={entry.category_name} color={entry.category_color} />
+            <.category name={entry_category(entry)} color={entry.category_color} />
           </td>
           <td :if={@show_account} class="hidden truncate py-1.5 pr-3 md:table-cell">
-            <.link navigate={"/accounts/#{entry.account_id}"} class="text-muted hover:text-text">{entry.account_name}</.link>
+            <.link
+              navigate={"/accounts/#{entry.account_id}"}
+              class="relative z-1 text-muted hover:text-text"
+            >{entry.account_name}</.link>
           </td>
-          <td class={["w-28 py-1.5 text-right font-medium", money_in?(entry) && "text-positive"]}>
+          <td class="w-28 py-1.5 text-right">
             {entry_amount(entry)}
           </td>
         </tr>
@@ -230,14 +315,20 @@ defmodule SenseWeb.CoreComponents do
     """
   end
 
+  defp entry_category(%{category_name: nil, kind: kind})
+       when kind in ~w(funds_movement cc_payment),
+       do: "Transfer"
+
+  defp entry_category(entry), do: entry.category_name
+
   defp entry_notes(%{type: "Trade"}), do: ["trade"]
   defp entry_notes(%{type: "Valuation"}), do: ["balance set"]
 
   defp entry_notes(entry) do
     kind =
       case entry.kind do
-        "funds_movement" -> "transfer"
-        "cc_payment" -> "card payment"
+        "funds_movement" -> nil
+        "cc_payment" -> nil
         "investment_contribution" -> "contribution"
         "one_time" -> "one-time"
         "standard" -> nil
@@ -253,7 +344,4 @@ defmodule SenseWeb.CoreComponents do
   # money leaves the account.
   defp entry_amount(%{type: "Valuation"} = entry), do: money(entry.amount)
   defp entry_amount(entry), do: entry.amount |> Decimal.negate() |> signed_money()
-
-  defp money_in?(%{type: "Valuation"}), do: false
-  defp money_in?(entry), do: Decimal.negative?(entry.amount)
 end

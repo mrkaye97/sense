@@ -7,7 +7,7 @@ defmodule Sense.BalanceHistory do
   Net worth between two dates. Closed accounts count until the day before they
   were closed.
   """
-  def net_worth(from, to) do
+  def net_worth(user_id, from, to) do
     Repo.rows!(
       """
       select day::date as date,
@@ -20,11 +20,12 @@ defmodule Sense.BalanceHistory do
              )), 0) as value
       from generate_series($2::date::timestamp, $1::date::timestamp, make_interval(days => -$3::int)) as day
       left join accounts a
-        on a.status = 'active' or day < coalesce(a.disabled_at, a.updated_at)::date
+        on a.user_id = $4::text::uuid
+       and (a.status = 'active' or day < coalesce(a.disabled_at, a.updated_at)::date)
       group by day
       order by day
       """,
-      [from, to, days_between_points(from, to)]
+      [from, to, days_between_points(from, to), user_id]
     )
   end
 
@@ -49,8 +50,19 @@ defmodule Sense.BalanceHistory do
     )
   end
 
-  def first_date do
-    [%{date: date}] = Repo.rows!("select min(date) as date from balances")
+  @doc "The first day with a balance, or nil when there are none."
+  def first_date(user_id) do
+    [%{date: date}] =
+      Repo.rows!(
+        """
+        select min(b.date) as date
+        from balances b
+        join accounts a on a.id = b.account_id
+        where a.user_id = $1::text::uuid
+        """,
+        [user_id]
+      )
+
     date
   end
 

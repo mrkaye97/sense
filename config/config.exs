@@ -28,7 +28,7 @@ config :sense, SenseWeb.Endpoint,
   url: [host: "localhost"],
   adapter: Bandit.PhoenixAdapter,
   render_errors: [
-    formats: [html: SenseWeb.ErrorHTML],
+    formats: [html: SenseWeb.ErrorHTML, json: SenseWeb.ErrorJSON],
     layout: false
   ],
   pubsub_server: Sense.PubSub,

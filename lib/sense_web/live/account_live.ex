@@ -4,12 +4,12 @@ defmodule SenseWeb.AccountLive do
   import SenseWeb.LineChart
 
   alias Sense.{Accounts, BalanceHistory, Categories, Today}
-  alias SenseWeb.{PageNumber, Period, TransactionPanel}
+  alias SenseWeb.{PageNumber, Period, TransactionModal}
 
   @page_size 100
 
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, categories: Categories.list(), editing_id: nil)}
+    {:ok, assign(socket, categories: Categories.list(socket.assigns.user_id), editing_id: nil)}
   end
 
   def handle_params(%{"id" => id} = params, _uri, socket) do
@@ -23,28 +23,31 @@ defmodule SenseWeb.AccountLive do
     {:noreply, assign(socket, editing_id: id)}
   end
 
-  def handle_info({TransactionPanel, {:edit, id}}, socket) do
+  def handle_info({TransactionModal, {:edit, id}}, socket) do
     {:noreply, assign(socket, editing_id: id)}
   end
 
-  def handle_info({TransactionPanel, :saved}, socket) do
+  def handle_info({TransactionModal, :saved}, socket) do
     {:noreply, load_account(socket, socket.assigns.account.id)}
   end
 
   defp load_account(socket, id) do
-    case Accounts.get_account(id) do
+    user_id = socket.assigns.user_id
+
+    case Accounts.get_account(user_id, id) do
       nil ->
         push_navigate(socket, to: ~p"/")
 
       account ->
         %{period: period, page: page} = socket.assigns
-        today = Today.date()
+        today = Today.date(user_id)
         entries = Accounts.list_entries(id, @page_size + 1, (page - 1) * @page_size)
 
         assign(socket,
           page_title: account.name,
           account: account,
-          history: BalanceHistory.account_balance(id, Period.first_date(period, today), today),
+          history:
+            BalanceHistory.account_balance(id, Period.first_date(period, user_id, today), today),
           holdings: Accounts.current_holdings(id),
           entries: Enum.take(entries, @page_size),
           has_next_page: length(entries) > @page_size
@@ -54,7 +57,7 @@ defmodule SenseWeb.AccountLive do
 
   def render(assigns) do
     ~H"""
-    <Layouts.app>
+    <Layouts.app current_page={:accounts}>
       <.page_header title={@account.name}>
         <span :if={@account.institution_name} class="text-muted">{@account.institution_name}</span>
       </.page_header>
@@ -63,7 +66,7 @@ defmodule SenseWeb.AccountLive do
           <dt class="text-muted">
             {if @account.classification == "liability", do: "Owed", else: "Balance"}
           </dt>
-          <dd class="text-5xl font-semibold tracking-tight proportional-nums">
+          <dd class="text-5xl tracking-tight proportional-nums">
             {money(@account.balance)}
           </dd>
           <dd :if={@account.type == "Investment"} class="mt-1 text-muted">
@@ -103,7 +106,7 @@ defmodule SenseWeb.AccountLive do
           <tbody>
             <tr :for={holding <- @holdings}>
               <td class="py-1.5 pr-3">
-                <span class="font-medium">{holding.ticker}</span>
+                <span>{holding.ticker}</span>
                 <span class="ml-1 text-muted">{holding.name}</span>
               </td>
               <td class="hidden py-1.5 text-right sm:table-cell">{quantity(holding.qty)}</td>
@@ -111,7 +114,7 @@ defmodule SenseWeb.AccountLive do
               <td class="hidden py-1.5 text-right sm:table-cell">
                 {if holding.cost_basis, do: money(holding.cost_basis), else: "–"}
               </td>
-              <td class="py-1.5 text-right font-medium">{money(holding.amount)}</td>
+              <td class="py-1.5 text-right">{money(holding.amount)}</td>
             </tr>
           </tbody>
         </table>
@@ -127,8 +130,9 @@ defmodule SenseWeb.AccountLive do
       </.section>
       <.live_component
         :if={@editing_id}
-        module={TransactionPanel}
-        id="transaction-panel"
+        module={TransactionModal}
+        id="transaction-modal"
+        user_id={@user_id}
         transaction_id={@editing_id}
         categories={@categories}
       />

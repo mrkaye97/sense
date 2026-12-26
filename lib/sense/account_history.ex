@@ -21,11 +21,15 @@ defmodule Sense.AccountHistory do
     )
   end
 
-  def bring_all_up_to_date(today) do
+  def bring_all_up_to_date(user_id, today) do
     for %{id: id} <-
           Repo.rows!(
-            "select id::text from accounts where history_valid_until is null or history_valid_until < $1",
-            [today]
+            """
+            select id::text from accounts
+            where user_id = $1::text::uuid
+              and (history_valid_until is null or history_valid_until < $2)
+            """,
+            [user_id, today]
           ) do
       bring_up_to_date(id, today)
     end

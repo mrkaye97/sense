@@ -9,20 +9,21 @@ defmodule SenseWeb.Layouts do
   def app(assigns) do
     ~H"""
     <header>
-      <nav class="mx-auto flex max-w-6xl flex-wrap items-center gap-1 px-4 pt-3">
-        <span class="mr-3 text-base font-bold">Sense</span>
+      <nav class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-6 px-4 pt-3">
         <.nav_link to={~p"/"} current={@current_page == :dashboard}>Dashboard</.nav_link>
         <.nav_link to={~p"/transactions"} current={@current_page == :transactions}>Transactions</.nav_link>
         <.nav_link to={~p"/budgets"} current={@current_page == :budgets}>Budgets</.nav_link>
         <.nav_link to={~p"/retirement"} current={@current_page == :retirement}>Retirement</.nav_link>
-        <.nav_link to={~p"/categories"} current={@current_page == :categories}>Categories</.nav_link>
+        <.nav_link to={~p"/accounts"} current={@current_page == :accounts}>Accounts</.nav_link>
         <.nav_link to={~p"/rules"} current={@current_page == :rules}>Rules</.nav_link>
         <.nav_link to={~p"/import"} current={@current_page == :import}>Import</.nav_link>
-        <.nav_link to={~p"/banks"} current={@current_page == :banks}>Banks</.nav_link>
+        <div class="ml-auto">
+          <.nav_link to={~p"/invite"} current={@current_page == :invite}>Invite</.nav_link>
+        </div>
         <.link
           href={~p"/sign-out"}
           method="delete"
-          class="ml-auto px-2.5 py-1 text-muted hover:text-text"
+          class="py-1 text-muted hover:text-text"
         >Sign out</.link>
       </nav>
     </header>
@@ -49,7 +50,7 @@ defmodule SenseWeb.Layouts do
     <.link
       navigate={@to}
       aria-current={@current && "page"}
-      class="rounded-md px-2.5 py-1 text-muted hover:text-text aria-[current=page]:bg-highlight aria-[current=page]:font-medium aria-[current=page]:text-accent"
+      class="py-1 text-muted hover:text-text aria-[current=page]:text-text"
     >{render_slot(@inner_block)}</.link>
     """
   end

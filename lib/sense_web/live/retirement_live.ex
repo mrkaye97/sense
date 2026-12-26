@@ -3,6 +3,7 @@ defmodule SenseWeb.RetirementLive do
 
   import SenseWeb.LineChart
 
+  alias Phoenix.LiveView.AsyncResult
   alias Sense.{Retirement, RetirementSimulation, Today}
 
   @new_stream %{
@@ -16,7 +17,10 @@ defmodule SenseWeb.RetirementLive do
   }
 
   def mount(_params, _session, socket) do
-    {:ok, socket |> assign(page_title: "Retirement", today: Today.date()) |> load()}
+    {:ok,
+     socket
+     |> assign(page_title: "Retirement", today: Today.date(socket.assigns.user_id))
+     |> load()}
   end
 
   def handle_event("edit_settings", _params, socket) do
@@ -47,7 +51,7 @@ defmodule SenseWeb.RetirementLive do
   end
 
   def handle_event("delete_stream", %{"id" => id}, socket) do
-    Retirement.delete_stream(id)
+    Retirement.delete_stream(socket.assigns.plan.id, id)
     {:noreply, load(socket)}
   end
 
@@ -56,7 +60,7 @@ defmodule SenseWeb.RetirementLive do
 
   defp load(socket) do
     today = socket.assigns.today
-    plan = Retirement.get_plan()
+    plan = Retirement.get_plan(socket.assigns.user_id)
     streams = Retirement.list_streams(plan.id)
     accounts = Retirement.list_accounts(plan.id)
     start = Retirement.starting_point(plan, accounts, today)
@@ -98,25 +102,24 @@ defmodule SenseWeb.RetirementLive do
   defp assign_forecast(socket, simulation_plan, retirement_year) do
     %{plan: plan, start: start} = socket.assigns
 
+    inputs = %{
+      plan: simulation_plan,
+      retirement_year: retirement_year,
+      yearly_income: start.yearly_income,
+      savings_rate: start.savings_rate,
+      target: plan.success_target
+    }
+
+    cached_chances = RetirementSimulation.cached_chances(inputs)
+
     socket
-    |> assign(years: RetirementSimulation.years(simulation_plan, retirement_year))
-    |> assign_async(
-      :chances,
-      fn ->
-        {:ok,
-         %{
-           chances:
-             RetirementSimulation.chances(
-               simulation_plan,
-               retirement_year,
-               start.yearly_income,
-               start.savings_rate,
-               plan.success_target
-             )
-         }}
-      end,
-      reset: true
+    |> assign(
+      years: RetirementSimulation.years(simulation_plan, retirement_year),
+      returns_and_savings_rates: RetirementSimulation.returns_and_savings_rates(inputs),
+      chances_are_current: cached_chances != nil
     )
+    |> assign(if(cached_chances, do: %{chances: AsyncResult.ok(cached_chances)}, else: %{}))
+    |> assign_async(:chances, fn -> {:ok, %{chances: RetirementSimulation.chances(inputs)}} end)
   end
 
   defp missing(plan, simulation_plan, last_spending_year, retirement_year) do
@@ -253,15 +256,23 @@ defmodule SenseWeb.RetirementLive do
           </dl>
         </.section>
         <.section title="Chance that the money lasts" class="lg:col-span-3">
-          <.async_result :let={chances} assign={@chances}>
-            <:loading>
-              <p class="py-2 text-muted">Simulating…</p>
-            </:loading>
-            <:failed>
-              <p class="py-2 text-negative">The simulation failed.</p>
-            </:failed>
-            <.chances chances={chances} plan={@plan} retirement_year={@retirement_year} />
-          </.async_result>
+          <:actions>
+            <span role="status" class="text-muted">{simulation_status(@chances, @chances_are_current)}</span>
+          </:actions>
+          <div class="-mt-1 mb-3 h-0.5 overflow-hidden rounded-full">
+            <div :if={simulation_status(@chances, @chances_are_current)} class="h-full bg-line">
+              <div class="h-full w-2/5 bg-accent motion-safe:animate-move-across"></div>
+            </div>
+          </div>
+          <p :if={@chances.failed} class="py-2 text-negative">The simulation failed.</p>
+          <.chances
+            :if={!@chances.failed}
+            chances={@chances.result}
+            returns_and_savings_rates={@returns_and_savings_rates}
+            plan={@plan}
+            retirement_year={@retirement_year}
+            class={@chances.ok? && simulation_status(@chances, @chances_are_current) && "opacity-45"}
+          />
         </.section>
       </div>
 
@@ -288,32 +299,25 @@ defmodule SenseWeb.RetirementLive do
               :if={not is_map(@editing) or @editing.id != stream.id}
               class="flex flex-wrap items-baseline gap-x-4 py-1.5"
             >
-              <span class="font-medium">{stream.name}</span>
+              <span>{stream.name}</span>
               <span class="text-muted">
                 {stream_kind(stream.kind)}, {stream_years(stream)}{if !stream.indexed,
                   do: ", doesn't rise with inflation"}
               </span>
-              <span class="ml-auto font-medium">{dollars(stream.annual_amount)}</span>
+              <span class="ml-auto">{dollars(stream.annual_amount)}</span>
               <button
                 type="button"
                 phx-click="edit_stream"
                 phx-value-id={stream.id}
                 class="button-link"
               >Edit</button>
-              <button
-                type="button"
-                phx-click="delete_stream"
-                phx-value-id={stream.id}
-                data-confirm={"Delete #{stream.name}?"}
-                class="button-link"
-              >Delete</button>
             </div>
           </li>
         </ul>
       </.section>
 
       <details :if={@years != []} class="mt-9">
-        <summary class="accent-link">Year by year</summary>
+        <summary class="button-link">Year by year</summary>
         <div class="mt-1 overflow-x-auto">
           <table class="w-full">
             <thead>
@@ -351,33 +355,47 @@ defmodule SenseWeb.RetirementLive do
     """
   end
 
-  attr :chances, :map, required: true
+  defp simulation_status(_chances, true), do: nil
+  defp simulation_status(%{loading: nil}, false), do: nil
+  defp simulation_status(%{ok?: true}, false), do: "Updating…"
+
+  defp simulation_status(_chances, false),
+    do: "Running #{RetirementSimulation.paths()} simulations…"
+
+  attr :chances, :map, required: true, doc: "nil until the first simulation is done"
+  attr :returns_and_savings_rates, :list, required: true
   attr :plan, :map, required: true
   attr :retirement_year, :integer, required: true
+  attr :class, :any, default: nil
 
   defp chances(assigns) do
     assigns = assign(assigns, target: assigns.plan.success_target)
 
     ~H"""
-    <div class="grid gap-x-12 gap-y-4 lg:grid-cols-2">
+    <div class={["grid gap-x-12 gap-y-4 lg:grid-cols-2", @class]}>
       <dl class="space-y-4">
         <.figure
           label={"Retiring in #{@retirement_year}"}
-          value={share(@chances.success)}
+          value={if @chances, do: share(@chances.success), else: placeholder(%{class: "h-5 w-14"})}
         >
           {"of #{RetirementSimulation.paths()} simulations, with yearly returns varying by #{percent_value(@plan.return_volatility)}%"}
         </.figure>
         <.figure
           label="The same returns with the worst years right after retiring"
-          value={share(@chances.worst_years_first)}
+          value={
+            if @chances,
+              do: share(@chances.worst_years_first),
+              else: placeholder(%{class: "h-5 w-14"})
+          }
         />
         <.figure
           label={"Earliest year with a #{share(@target)} chance"}
           value={
-            if @chances.earliest_year_reaching_target,
-              do:
-                "#{@chances.earliest_year_reaching_target}, at #{@chances.earliest_year_reaching_target - @plan.birth_year}",
-              else: "None"
+            case @chances do
+              nil -> placeholder(%{class: "h-5 w-32"})
+              %{earliest_year_reaching_target: nil} -> "None"
+              %{earliest_year_reaching_target: year} -> "#{year}, at #{year - @plan.birth_year}"
+            end
           }
         />
       </dl>
@@ -388,12 +406,21 @@ defmodule SenseWeb.RetirementLive do
         <thead>
           <tr class="text-right text-muted">
             <th class="text-left font-normal">Return</th>
-            <th :for={{rate, _} <- elem(hd(@chances.by_return_and_savings), 1)} class="font-normal">
+            <th :for={rate <- elem(hd(@returns_and_savings_rates), 1)} class="font-normal">
               Save {share(rate)}
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody :if={@chances == nil}>
+          <tr
+            :for={{annual_return, savings_rates} <- @returns_and_savings_rates}
+            class="text-right"
+          >
+            <th class="py-1.5 text-left font-normal text-muted">{share(annual_return)}</th>
+            <td :for={_ <- savings_rates}><.placeholder class="h-3 w-8" /></td>
+          </tr>
+        </tbody>
+        <tbody :if={@chances}>
           <tr
             :for={{annual_return, chances} <- @chances.by_return_and_savings}
             class="text-right"
@@ -406,6 +433,14 @@ defmodule SenseWeb.RetirementLive do
         </tbody>
       </table>
     </div>
+    """
+  end
+
+  attr :class, :string, required: true
+
+  defp placeholder(assigns) do
+    ~H"""
+    <span class={["inline-block rounded bg-line align-middle motion-safe:animate-pulse", @class]}></span>
     """
   end
 
@@ -480,7 +515,7 @@ defmodule SenseWeb.RetirementLive do
       </p>
       <div class="flex items-center gap-2">
         <button class="button-primary">Save</button>
-        <button type="button" phx-click="cancel" class="button-link">Cancel</button>
+        <button type="button" phx-click="cancel" class="button">Cancel</button>
         <.error_message message={@error} />
       </div>
     </form>
@@ -524,7 +559,15 @@ defmodule SenseWeb.RetirementLive do
         Rises with inflation
       </label>
       <button class="button-primary">Save</button>
-      <button type="button" phx-click="cancel" class="button-link">Cancel</button>
+      <button type="button" phx-click="cancel" class="button">Cancel</button>
+      <button
+        :if={@stream.id}
+        type="button"
+        phx-click="delete_stream"
+        phx-value-id={@stream.id}
+        data-confirm={"Delete #{@stream.name}?"}
+        class="button-link py-1"
+      >Delete</button>
       <.error_message message={@error} />
     </form>
     """

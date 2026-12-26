@@ -9,7 +9,7 @@ defmodule Sense.Sync do
     max_attempts: 1,
     unique: [period: :infinity, states: [:available, :scheduled, :executing]]
 
-  alias Sense.{AccountHistory, Banks, MarketPrices, Repo, Rules, Today, Transfers}
+  alias Sense.{AccountHistory, Banks, MarketPrices, Repo, Rules, SignIn, Today, Transfers}
 
   require Logger
 
@@ -62,24 +62,28 @@ defmodule Sense.Sync do
 
   @doc "Returns the banks that failed, with the reason. The others are saved."
   def run do
-    today = Today.date()
+    users = for id <- SignIn.list_user_ids(), do: %{id: id, today: Today.date(id)}
 
     failures =
-      for bank <- Banks.list(), {:error, reason} <- [sync_bank(bank, today)] do
+      for user <- users,
+          bank <- Banks.list(user.id),
+          {:error, reason} <- [sync_bank(bank, user.today)] do
         Logger.error("Could not sync #{bank.name}: #{reason}")
         {bank.name, reason}
       end
 
-    MarketPrices.update(today)
+    if users != [], do: users |> Enum.map(& &1.today) |> Enum.max(Date) |> MarketPrices.update()
 
-    AccountHistory.bring_all_up_to_date(today)
+    Enum.each(users, &AccountHistory.bring_all_up_to_date(&1.id, &1.today))
     {:ok, _} = Transfers.link_matching()
-    Rules.run_on_changed_transactions()
+    Enum.each(users, &Rules.run_on_changed_transactions(&1.id))
     failures
   end
 
   defp ask_banks_for_new_transactions do
-    for bank <- Banks.list(), {:error, reason} <- [Banks.request_new_transactions(bank.id)] do
+    for user_id <- SignIn.list_user_ids(),
+        bank <- Banks.list(user_id),
+        {:error, reason} <- [Banks.request_new_transactions(bank.id)] do
       Logger.warning("Could not ask #{bank.name} for new transactions: #{reason}")
     end
   end

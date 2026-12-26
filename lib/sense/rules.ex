@@ -5,7 +5,14 @@ defmodule Sense.Rules do
   that field alone. Fields a person has edited are never changed.
   """
 
-  alias Sense.{AutomaticFieldChanges, CategoryClassifier, MerchantMatcher, Repo, RuleConditions}
+  alias Sense.{
+    AutomaticFieldChanges,
+    Categories,
+    CategoryClassifier,
+    MerchantMatcher,
+    Repo,
+    RuleConditions
+  }
 
   @activity_labels [
     "Buy",
@@ -31,13 +38,17 @@ defmodule Sense.Rules do
   All rules in order. `groups` is explained in `Sense.RuleConditions`. `actions`
   maps an action type to its value.
   """
-  def list do
+  def list(user_id) do
     for rule <-
-          Repo.rows!("""
-          select id::text, name, active, position, conditions as groups, actions
-          from rules
-          order by position, created_at, id
-          """) do
+          Repo.rows!(
+            """
+            select id::text, name, active, position, conditions as groups, actions
+            from rules
+            where user_id = $1::text::uuid
+            order by position, created_at, id
+            """,
+            [user_id]
+          ) do
       %{rule | groups: Enum.map(rule.groups, fn group -> Enum.map(group, &condition/1) end)}
     end
   end
@@ -45,29 +56,41 @@ defmodule Sense.Rules do
   defp condition(%{"type" => type, "operator" => operator, "value" => value}),
     do: %{type: type, operator: operator, value: value}
 
-  def get(id), do: Enum.find(list(), &(&1.id == id))
+  def get(user_id, id), do: Enum.find(list(user_id), &(&1.id == id))
+
+  @doc "The two rules that can't be made on the Rules page."
+  def create_built_in_rules(user_id) do
+    Repo.query!(
+      """
+      insert into rules (user_id, active, position, actions)
+      values ($1::text::uuid, true, 1, '{"fill_similar_merchants": null}'),
+             ($1::text::uuid, true, 2, '{"bayes_categorize": null}')
+      """,
+      [user_id]
+    )
+  end
 
   @doc """
   Creates a rule, or replaces the one with `rule.id`. The position is the rule's
   place in the list, starting at 1.
   """
-  def save(rule) do
-    with :ok <- validate(rule) do
+  def save(user_id, rule) do
+    with :ok <- validate(user_id, rule) do
       Repo.transact(fn ->
         [%{id: id}] =
           Repo.rows!(
             """
-            insert into rules (id, name, active, position, conditions, actions, created_at, updated_at)
-            values (coalesce($1::text::uuid, gen_random_uuid()), $2, true, 0, $3, $4, now(), now())
+            insert into rules (id, user_id, name, active, position, conditions, actions, created_at, updated_at)
+            values (coalesce($1::text::uuid, gen_random_uuid()), $5::text::uuid, $2, true, 0, $3, $4, now(), now())
             on conflict (id) do update
             set name = excluded.name, conditions = excluded.conditions, actions = excluded.actions,
                 updated_at = now()
             returning id::text
             """,
-            [rule.id, rule.name, rule.groups, rule.actions]
+            [rule.id, rule.name, rule.groups, rule.actions, user_id]
           )
 
-        move(id, rule.position)
+        move(user_id, id, rule.position)
         {:ok, id}
       end)
     end
@@ -80,17 +103,28 @@ defmodule Sense.Rules do
     ])
   end
 
-  def delete(id) do
-    Repo.query!("delete from rules where id = $1::text::uuid", [id])
+  def delete(user_id, id) do
+    Repo.query!("delete from rules where user_id = $1::text::uuid and id = $2::text::uuid", [
+      user_id,
+      id
+    ])
   end
 
-  defp validate(rule) do
+  defp validate(user_id, rule) do
     conditions = List.flatten(rule.groups)
 
     cond do
-      conditions == [] -> {:error, "Add a condition."}
-      rule.actions == %{} -> {:error, "Choose at least one change."}
-      true -> Enum.find_value(conditions, :ok, &condition_error/1)
+      conditions == [] ->
+        {:error, "Add a condition."}
+
+      rule.actions == %{} ->
+        {:error, "Choose at least one change."}
+
+      not Categories.all_allowed?(user_id, [rule.actions["set_transaction_category"]]) ->
+        {:error, "Choose a category from the list."}
+
+      true ->
+        Enum.find_value(conditions, :ok, &condition_error/1)
     end
   end
 
@@ -116,12 +150,12 @@ defmodule Sense.Rules do
   defp valid_number?({%Decimal{coef: coefficient}, ""}) when is_integer(coefficient), do: true
   defp valid_number?(_), do: false
 
-  defp move(id, position) do
+  defp move(user_id, id, position) do
     Repo.query!(
       """
       with others as (
         select id, row_number() over (order by position, created_at, id) as place
-        from rules where id <> $1::text::uuid
+        from rules where user_id = $3::text::uuid and id <> $1::text::uuid
       ),
       places as (
         select id, case when place >= $2 then place + 1 else place end as place from others
@@ -132,36 +166,43 @@ defmodule Sense.Rules do
       from places
       where places.id = rules.id and rules.position <> places.place
       """,
-      [id, position]
+      [id, position, user_id]
     )
   end
 
   @doc "A changed rule makes every transaction count as changed."
-  def run_on_changed_transactions do
+  def run_on_changed_transactions(user_id) do
     changed =
-      Repo.rows!("""
-      select id::text from transactions
-      where rules_checked_at is null or rules_checked_at < (select max(updated_at) from rules)
-      """)
+      Repo.rows!(
+        """
+        select t.id::text
+        from transactions t
+        join accounts a on a.id = t.account_id
+        where a.user_id = $1::text::uuid
+          and (t.rules_checked_at is null
+               or t.rules_checked_at < (select max(updated_at) from rules where user_id = $1::text::uuid))
+        """,
+        [user_id]
+      )
 
-    if changed == [], do: %{}, else: changed |> Enum.map(& &1.id) |> run()
+    if changed == [], do: %{}, else: run(user_id, Enum.map(changed, & &1.id))
   end
 
   @doc """
   Runs all active rules, on the given transactions or on all of them. Returns how
   many changes each rule made, keyed by rule id.
   """
-  def run(transaction_ids \\ nil) do
+  def run(user_id, transaction_ids \\ nil) do
     {:ok, changes} =
       Repo.transact(
         fn ->
           Repo.query!("select pg_advisory_xact_lock(hashtext('run rules'))")
 
           {changes, _} =
-            list()
+            list(user_id)
             |> Enum.filter(& &1.active)
             |> Enum.map_reduce(%{}, fn rule, decided ->
-              matching_ids = matching_transaction_ids(rule, transaction_ids)
+              matching_ids = matching_transaction_ids(user_id, rule, transaction_ids)
 
               Enum.reduce(rule.actions, {{rule.id, 0}, decided}, fn {type, value},
                                                                     {{id, count}, decided} ->
@@ -170,7 +211,7 @@ defmodule Sense.Rules do
                 undecided_ids =
                   MapSet.difference(matching_ids, Map.get(decided, field, MapSet.new()))
 
-                changed = apply_action(type, value, MapSet.to_list(undecided_ids))
+                changed = apply_action(user_id, type, value, MapSet.to_list(undecided_ids))
 
                 decided =
                   if type in ["fill_similar_merchants", "bayes_categorize"],
@@ -183,8 +224,13 @@ defmodule Sense.Rules do
             end)
 
           Repo.query!(
-            "update transactions set rules_checked_at = now() where $1::text[] is null or id = any($1::text[]::uuid[])",
-            [transaction_ids]
+            """
+            update transactions t set rules_checked_at = now()
+            from accounts a
+            where a.id = t.account_id and a.user_id = $1::text::uuid
+              and ($2::text[] is null or t.id = any($2::text[]::uuid[]))
+            """,
+            [user_id, transaction_ids]
           )
 
           {:ok, Map.new(changes)}
@@ -195,19 +241,20 @@ defmodule Sense.Rules do
     changes
   end
 
-  def matching_transaction_ids(rule, transaction_ids \\ nil) do
-    {conditions, params} = RuleConditions.to_sql(rule.groups, 2)
+  def matching_transaction_ids(user_id, rule, transaction_ids \\ nil) do
+    {conditions, params} = RuleConditions.to_sql(rule.groups, 3)
 
     """
     select t.id::text
     from transactions t
     join accounts a on a.id = t.account_id
-    where a.status = 'active'
+    where a.user_id = $1::text::uuid
+      and a.status = 'active'
       and not exists (select 1 from transactions part where part.split_from_id = t.id)
-      and ($1::text[] is null or t.id = any($1::text[]::uuid[]))
+      and ($2::text[] is null or t.id = any($2::text[]::uuid[]))
       and #{conditions}
     """
-    |> Repo.rows!([transaction_ids | params])
+    |> Repo.rows!([user_id, transaction_ids | params])
     |> MapSet.new(& &1.id)
   end
 
@@ -218,9 +265,9 @@ defmodule Sense.Rules do
   defp field("set_investment_activity_label"), do: "investment_activity_label"
   defp field("fill_similar_merchants"), do: "merchant_name"
 
-  defp apply_action(_type, _value, []), do: 0
+  defp apply_action(_user_id, _type, _value, []), do: 0
 
-  defp apply_action("set_transaction_category", category_id, ids),
+  defp apply_action(_user_id, "set_transaction_category", category_id, ids),
     do:
       AutomaticFieldChanges.set_field(
         "category_id",
@@ -229,7 +276,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, category_id})
       )
 
-  defp apply_action("set_investment_activity_label", label, ids),
+  defp apply_action(_user_id, "set_investment_activity_label", label, ids),
     do:
       AutomaticFieldChanges.set_field(
         "investment_activity_label",
@@ -238,7 +285,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, label})
       )
 
-  defp apply_action("set_transaction_name", name, ids),
+  defp apply_action(_user_id, "set_transaction_name", name, ids),
     do:
       AutomaticFieldChanges.set_field(
         "name",
@@ -247,7 +294,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, name})
       )
 
-  defp apply_action("exclude_transaction", _, ids),
+  defp apply_action(_user_id, "exclude_transaction", _, ids),
     do:
       AutomaticFieldChanges.set_field(
         "excluded",
@@ -256,7 +303,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, "true"})
       )
 
-  defp apply_action("fill_similar_merchants", _, ids) do
+  defp apply_action(user_id, "fill_similar_merchants", _, ids) do
     unknown =
       Repo.rows!(
         """
@@ -277,13 +324,15 @@ defmodule Sense.Rules do
         """
         select t.name, t.merchant_name
         from transactions t
-        where t.merchant_name is not null
+        join accounts a on a.id = t.account_id
+        where a.user_id = $2::text::uuid
+          and t.merchant_name is not null
           and t.kind not in ('funds_movement', 'cc_payment', 'investment_contribution')
           and not #{recently_set_by_sql("similar", "merchant_name_set_by", "merchant_name")}
         order by t.created_at desc, t.id desc
         limit $1
         """
-        |> Repo.rows!([@maximum_examples])
+        |> Repo.rows!([@maximum_examples, user_id])
         |> Enum.map(&{&1.name, &1.merchant_name})
         |> MerchantMatcher.index()
 
@@ -296,7 +345,7 @@ defmodule Sense.Rules do
     end
   end
 
-  defp apply_action("bayes_categorize", _, ids) do
+  defp apply_action(user_id, "bayes_categorize", _, ids) do
     uncategorized =
       Repo.rows!(
         """
@@ -318,11 +367,14 @@ defmodule Sense.Rules do
         """
         select t.category_id::text, t.amount, #{classifier_text_sql()} as text
         from transactions t
-        where t.category_id is not null and not #{recently_set_by_sql("bayes", "category_set_by", "category_id")}
+        join accounts a on a.id = t.account_id
+        where a.user_id = $2::text::uuid
+          and t.category_id is not null
+          and not #{recently_set_by_sql("bayes", "category_set_by", "category_id")}
         order by t.created_at desc, t.id desc
         limit $1
         """
-        |> Repo.rows!([@maximum_examples])
+        |> Repo.rows!([@maximum_examples, user_id])
         |> CategoryClassifier.train()
 
       found =

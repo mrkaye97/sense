@@ -3,7 +3,7 @@ defmodule SenseWeb.AppTest do
 
   import Phoenix.LiveViewTest
 
-  alias Sense.Repo
+  alias Sense.{Categories, Repo, Rules, TransactionEditing, Transfers}
 
   setup do
     Repo.query!(
@@ -15,7 +15,9 @@ defmodule SenseWeb.AppTest do
     )
 
     [groceries] =
-      Repo.rows!("insert into categories (name) values ('Groceries') returning id::text")
+      Repo.rows!(
+        "insert into categories (user_id, name) select id, 'Groceries' from users returning id::text"
+      )
 
     checking = insert_account("Checking", "Depository", 1000)
     card = insert_account("Card", "CreditCard", 300)
@@ -117,7 +119,7 @@ defmodule SenseWeb.AppTest do
     page |> element("button", ~r/^Corner shop$/) |> render_click()
 
     page
-    |> form("#transaction-panel form", %{amount: "-100", category_id: "", name: "Book shop"})
+    |> form("#transaction-modal form", %{amount: "-100", category_id: "", name: "Book shop"})
     |> render_submit()
 
     # The card starts at zero: 100 spent and 30 refunded.
@@ -151,6 +153,106 @@ defmodule SenseWeb.AppTest do
              |> Map.new(&{&1.name, &1.category})
   end
 
+  test "saving a category renames, adds, moves and removes its subcategories together", %{
+    conn: conn,
+    card: card,
+    groceries: groceries
+  } do
+    [%{id: user_id}] = Repo.rows!("select id::text from users")
+    {:ok, bakery} = Categories.create(user_id, %{"name" => "Bakery", "parent_id" => groceries})
+    {:ok, _} = Categories.create(user_id, %{"name" => "Market", "parent_id" => groceries})
+    {:ok, _} = Categories.create(user_id, %{"name" => "Toys", "parent_id" => groceries})
+    {:ok, home} = Categories.create(user_id, %{"name" => "Home", "color" => "#112233"})
+    insert_transaction(card, "Bread", 5, "standard", bakery)
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/budgets")
+    page |> element("button", "Copy the previous budget") |> render_click()
+    page |> element("button[aria-label='Edit Groceries']") |> render_click()
+    page |> element("button[aria-label='Remove Bakery']") |> render_click()
+    page |> element("button", "Add subcategory") |> render_click()
+
+    names = %{"0" => "Farmers market", "1" => "Toys", "2" => "Bakery"}
+
+    page
+    |> form("#category-form", %{
+      name: "Food",
+      subcategory_names: names,
+      subcategory_move_to: %{"1" => home}
+    })
+    |> render_submit()
+
+    refute has_element?(page, "#category-modal")
+
+    assert [
+             {"Food", 3},
+             {"Food / Bakery", 0},
+             {"Food / Farmers market", 0},
+             {"Home", 0},
+             {"Home / Toys", 0}
+           ] = for(c <- Categories.list(user_id), do: {c.full_name, c.transaction_count})
+  end
+
+  test "an invited person makes an account and neither person can reach the other's data", %{
+    conn: conn,
+    checking: checking,
+    groceries: groceries
+  } do
+    owner = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(owner, ~p"/invite")
+    page |> element("button", "Create link") |> render_click()
+    [_, sign_up_path] = Regex.run(~r{http://[^/]+(/sign-up/[^"]+)}, render(page))
+
+    assert conn |> get(sign_up_path) |> html_response(200) =~ "Create your account"
+    new_person = [email: "other@example.com", password: "another long password"]
+    other = post(conn, sign_up_path, new_person)
+    assert redirected_to(other) == "/"
+    assert conn |> post(sign_up_path, new_person) |> html_response(422) =~ "already used"
+
+    for path <-
+          ~w(/ /?period=all /transactions /budgets /retirement /accounts /rules /import) do
+      {:ok, _page, html} = live(other, path)
+      refute html =~ "Paycheck"
+      refute html =~ "Checking"
+      refute html =~ "Corner shop"
+    end
+
+    assert {:error, {:live_redirect, %{to: "/"}}} = live(other, ~p"/accounts/#{checking}")
+
+    [%{id: other_id}] =
+      Repo.rows!("select id::text from users where email = 'other@example.com'")
+
+    paycheck = transaction_id("Paycheck")
+    assert TransactionEditing.get(other_id, paycheck) == nil
+    assert TransactionEditing.set_category(other_id, [paycheck], nil) == 0
+    assert {:error, _} = Categories.delete(other_id, groceries, nil)
+
+    # The same amount on the same day would otherwise be linked as a transfer.
+    [others_account] =
+      Repo.rows!(
+        """
+        insert into accounts (user_id, name, type) values ($1::text::uuid, 'Theirs', 'Depository')
+        returning id::text
+        """,
+        [other_id]
+      )
+
+    insert_transaction(others_account.id, "Rent", 500, "standard", nil)
+    rent = transaction_id("Rent")
+    {:ok, _} = Transfers.link_matching()
+    assert Transfers.other_side(rent) == nil
+    assert Transfers.possible_other_sides(rent) == []
+    assert TransactionEditing.set_category(other_id, [rent], groceries) == 0
+
+    Rules.run(other_id)
+
+    assert [%{count: 0}] =
+             Repo.rows!(
+               "select count(*) from transactions where account_id = $1::text::uuid and rules_checked_at is not null",
+               [checking]
+             )
+  end
+
   defp transaction_id(name) do
     [%{id: id}] = Repo.rows!("select id::text from transactions where name = $1", [name])
     id
@@ -160,7 +262,8 @@ defmodule SenseWeb.AppTest do
     [account] =
       Repo.rows!(
         """
-        insert into accounts (name, type, balance) values ($1, $2, $3)
+        insert into accounts (user_id, name, type, balance)
+        select id, $1, $2, $3 from users where email = 'person@example.com'
         returning id::text
         """,
         [name, type, balance]

@@ -10,7 +10,55 @@ defmodule SenseWeb.Router do
     plug :put_secure_browser_headers
   end
 
+  pipeline :api do
+    plug :accepts, ["json"]
+  end
+
+  pipeline :signed_in_api do
+    plug SenseWeb.RequireApiToken
+  end
+
   get "/up", SenseWeb.HealthController, :show
+
+  # The Sure app decides these paths and what they answer.
+  scope "/api/v1", SenseWeb.Api do
+    pipe_through :api
+
+    post "/auth/login", AuthController, :login
+    post "/auth/refresh", AuthController, :refresh
+    get "/auth/sso_providers", AuthController, :sso_providers
+
+    pipe_through :signed_in_api
+
+    get "/accounts", AccountsController, :index
+    get "/accounts/:id", AccountsController, :show
+    get "/balances", AccountsController, :balances
+    get "/holdings", AccountsController, :holdings
+    get "/balance_sheet", AccountsController, :balance_sheet
+
+    get "/transactions", TransactionsController, :index
+    post "/transactions", TransactionsController, :create
+    get "/transactions/:id", TransactionsController, :show
+    patch "/transactions/:id", TransactionsController, :update
+    delete "/transactions/:id", TransactionsController, :delete
+
+    get "/transactions/:id/split", SplitsController, :show
+    post "/transactions/:id/split", SplitsController, :save
+    patch "/transactions/:id/split", SplitsController, :save
+    delete "/transactions/:id/split", SplitsController, :delete
+
+    get "/categories", CategoriesController, :index
+    get "/merchants", CategoriesController, :merchants
+    get "/tags", CategoriesController, :tags
+
+    get "/budgets", BudgetsController, :index
+    get "/budgets/:id", BudgetsController, :show
+    get "/budget_categories", BudgetsController, :categories
+    get "/budget_categories/:id", BudgetsController, :category
+
+    get "/cash_flow", CashFlowController, :show
+    get "/family_settings", CashFlowController, :family_settings
+  end
 
   scope "/", SenseWeb do
     pipe_through :browser
@@ -18,17 +66,20 @@ defmodule SenseWeb.Router do
     get "/sign-in", SessionController, :new
     post "/sign-in", SessionController, :create
     delete "/sign-out", SessionController, :delete
+    get "/sessions/new", SessionController, :redirect_from_sure_address
+    get "/sign-up/:invite_id", SignUpController, :new
+    post "/sign-up/:invite_id", SignUpController, :create
 
     live_session :signed_in, on_mount: SenseWeb.RequireSignedInUser do
       live "/", DashboardLive
+      live "/accounts", AccountsLive
       live "/accounts/:id", AccountLive
       live "/transactions", TransactionsLive
       live "/budgets", BudgetsLive
       live "/retirement", RetirementLive
-      live "/categories", CategoriesLive
       live "/rules", RulesLive
       live "/import", ImportLive
-      live "/banks", BanksLive
+      live "/invite", InviteLive
     end
   end
 end

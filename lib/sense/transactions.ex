@@ -2,7 +2,10 @@ defmodule Sense.Transactions do
   alias Sense.Repo
 
   defmodule Filters do
-    @moduledoc "A nil field doesn't filter. Without a sort, the newest come first."
+    @moduledoc """
+    A nil field doesn't filter. Without a sort, the newest come first. `category_id`
+    can also be a list, to find transactions in any of them.
+    """
     defstruct [:search, :account_id, :category_id, :type, :from, :to, :sort]
 
     @types ~w(expense income transfer)
@@ -49,16 +52,17 @@ defmodule Sense.Transactions do
   from transactions t
   join accounts a on a.id = t.account_id
   left join categories c on c.id = t.category_id
-  where a.status = 'active'
+  where a.user_id = $7::text::uuid
+    and a.status = 'active'
     and not exists (select 1 from transactions part where part.split_from_id = t.id)
     and ($1::text is null
          or position(lower($1) in lower(t.name)) > 0
          or position(lower($1) in lower(t.notes)) > 0)
     and ($2::text is null or a.id::text = $2)
-    and ($3::text is null
-         or c.id::text = $3
-         or c.parent_id::text = $3
-         or ($3 = 'uncategorized' and c.id is null and t.kind not in ('funds_movement', 'cc_payment')))
+    and ($3::text[] is null
+         or c.id::text = any($3)
+         or c.parent_id::text = any($3)
+         or ('uncategorized' = any($3) and c.id is null and t.kind not in ('funds_movement', 'cc_payment')))
     and ($4::text is null
          or $4 = case when t.kind in ('funds_movement', 'cc_payment', 'investment_contribution') then 'transfer'
                       when t.amount < 0 then 'income'
@@ -67,18 +71,18 @@ defmodule Sense.Transactions do
     and ($6::date is null or t.date <= $6)
   """
 
-  def list(%Filters{} = filters, limit, offset) do
+  def list(user_id, %Filters{} = filters, limit, offset) do
     Repo.rows!(
       """
       select t.id::text, t.date, t.name, t.amount, t.excluded, 'Transaction' as type,
              a.id::text as account_id, a.name as account_name,
-             c.name as category_name, c.color as category_color,
-             t.kind, t.pending
+             t.category_id::text, c.name as category_name, c.color as category_color,
+             t.merchant_name, t.notes, t.kind, t.pending
       #{@matching_transactions}
       order by #{order_sql(filters.sort)}
-      limit $7 offset $8
+      limit $8 offset $9
       """,
-      sql_params(filters) ++ [limit, offset]
+      sql_params(user_id, filters) ++ [limit, offset]
     )
   end
 
@@ -97,7 +101,7 @@ defmodule Sense.Transactions do
   out transfers, excluded transactions, and retirement and health accounts.
   Future transactions only count when the date filters ask for them.
   """
-  def totals(%Filters{} = filters) do
+  def totals(user_id, %Filters{} = filters) do
     [totals] =
       Repo.rows!(
         """
@@ -106,7 +110,7 @@ defmodule Sense.Transactions do
                coalesce(sum(t.amount) filter (where t.amount > 0 and #{counted_in_totals()}), 0) as expenses
         #{@matching_transactions}
         """,
-        sql_params(filters) ++ [Sense.Today.date()]
+        sql_params(user_id, filters) ++ [Sense.Today.date(user_id)]
       )
 
     totals
@@ -116,19 +120,33 @@ defmodule Sense.Transactions do
     """
     not t.excluded
     and t.kind not in ('funds_movement', 'cc_payment', 'investment_contribution')
-    and (t.date <= $7 or $6::date is not null or $5::date > $7)
+    and (t.date <= $8 or $6::date is not null or $5::date > $8)
     and #{Sense.Accounts.not_retirement_or_health_account_sql()}
     """
   end
 
-  defp sql_params(filters) do
+  def list_merchant_names(user_id) do
+    """
+    select t.merchant_name as name
+    from transactions t
+    join accounts a on a.id = t.account_id
+    where a.user_id = $1::text::uuid and t.merchant_name is not null
+    group by t.merchant_name
+    order by lower(t.merchant_name)
+    """
+    |> Repo.rows!([user_id])
+    |> Enum.map(& &1.name)
+  end
+
+  defp sql_params(user_id, filters) do
     [
       filters.search,
       filters.account_id,
-      filters.category_id,
+      filters.category_id && List.wrap(filters.category_id),
       filters.type,
       filters.from,
-      filters.to
+      filters.to,
+      user_id
     ]
   end
 end
