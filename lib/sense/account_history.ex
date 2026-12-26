@@ -303,7 +303,7 @@ defmodule Sense.AccountHistory do
         """
         with entries as (
           select date, pending, null::valuation_kind as valuation_kind
-          from transactions where account_id = $1
+          from transactions where account_id = $1 and split_from_id is null
           union all
           select date, false, null from trades where account_id = $1
           union all

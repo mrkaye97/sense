@@ -40,6 +40,13 @@ defmodule Sense.Accounts do
     Enum.reduce(accounts, Decimal.new(0), &Decimal.add(signed_balance(&1), &2))
   end
 
+  @doc "The money in checking accounts minus what is owed on credit cards."
+  def net_cash(accounts) do
+    accounts
+    |> Enum.filter(&(&1.subtype == "checking" or &1.type == "CreditCard"))
+    |> net_worth()
+  end
+
   @doc "What the account adds to the net worth. Negative when money is owed."
   def signed_balance(%{classification: "liability", balance: balance}),
     do: Decimal.negate(balance)

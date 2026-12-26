@@ -167,6 +167,7 @@ defmodule SenseWeb.DashboardLive do
             pending={@pending}
             budget={@budget}
             income={income(@totals)}
+            net_cash={Accounts.net_cash(@accounts)}
           />
           <.budget :if={@range.kind == "month"} budget={@budget} range={@range} />
           <.spending_by_category
@@ -217,6 +218,7 @@ defmodule SenseWeb.DashboardLive do
   attr :pending, Decimal, required: true
   attr :budget, :map, required: true
   attr :income, Decimal, required: true
+  attr :net_cash, Decimal, required: true
 
   defp spending_over_time(assigns) do
     %{range: range, budget: budget, income: income} = assigns
@@ -241,7 +243,7 @@ defmodule SenseWeb.DashboardLive do
 
     ~H"""
     <section>
-      <dl class="mb-5 grid gap-x-6 gap-y-4 *:min-h-18 sm:max-xl:*:min-h-23 sm:grid-cols-[1.7fr_1fr_1.4fr]">
+      <dl class="mb-5 grid gap-x-6 gap-y-4 *:min-h-18 xl:*:min-h-23 sm:grid-cols-2 xl:grid-cols-[1.5fr_1fr_1.3fr_1.2fr]">
         <.figure label="Spent" value={money(@spent)}>
           <span class={Decimal.negative?(@difference) && "text-positive"}>{money(
             Decimal.abs(@difference)
@@ -270,6 +272,13 @@ defmodule SenseWeb.DashboardLive do
           class={Decimal.negative?(@saved) && "text-negative"}
         >
           <span :if={Decimal.positive?(@saved)}>{percent(@saved, @income)} of income</span>
+        </.figure>
+        <.figure
+          label="Net cash"
+          value={money(@net_cash)}
+          class={Decimal.negative?(@net_cash) && "text-negative"}
+        >
+          After paying off cards
         </.figure>
       </dl>
       <.spending_comparison_chart

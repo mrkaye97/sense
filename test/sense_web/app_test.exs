@@ -42,8 +42,13 @@ defmodule SenseWeb.AppTest do
     conn = post(conn, ~p"/sign-in", email: " Person@Example.com ", password: "correct password")
     assert redirected_to(conn) == "/"
 
-    {:ok, _dashboard, html} = live(conn, ~p"/")
-    assert html =~ "$700.00"
+    Repo.query!("update accounts set subtype = 'checking' where id = $1", [checking])
+    insert_account("Savings", "Depository", 50)
+
+    {:ok, dashboard, html} = live(conn, ~p"/")
+    assert html =~ "$750.00"
+    # Net cash leaves out the savings.
+    assert dashboard |> element("dl") |> render() =~ "$700.00"
     # Groceries are net of the refund, and the card payment isn't spending.
     assert html =~ "$50.00"
     refute html =~ "$280.00"
