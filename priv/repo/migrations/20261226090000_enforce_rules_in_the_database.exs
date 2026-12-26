@@ -178,18 +178,7 @@ defmodule Sense.Repo.Migrations.EnforceRulesInTheDatabase do
   end
 
   defp tighten_securities do
-    execute("""
-    create temporary table unused_duplicates on commit drop as
-    select id from securities s
-    where exists (
-        select 1 from securities other where upper(other.ticker) = upper(s.ticker) and other.id <> s.id
-      )
-      and not exists (select 1 from holdings where security_id = s.id)
-      and not exists (select 1 from trades where security_id = s.id)
-    """)
-
-    execute("delete from security_prices where security_id in (select id from unused_duplicates)")
-    execute("delete from securities where id in (select id from unused_duplicates)")
+    merge_securities_with_the_same_ticker()
 
     execute("update securities set failed_fetch_at = null where not offline")
     execute("drop index securities_ticker_exchange_idx")
@@ -201,6 +190,52 @@ defmodule Sense.Repo.Migrations.EnforceRulesInTheDatabase do
     """)
 
     execute("create unique index securities_ticker_idx on securities (upper(ticker))")
+  end
+
+  # Banks reported the same position under both, so the quantities aren't added up.
+  defp merge_securities_with_the_same_ticker do
+    execute("""
+    create temporary table duplicates on commit drop as
+    select id, kept_id
+    from (
+      select s.id,
+             first_value(s.id) over (
+               partition by upper(s.ticker)
+               order by (select count(*) from trades where security_id = s.id) desc,
+                        (select count(*) from holdings where security_id = s.id) desc,
+                        s.created_at, s.id
+             ) as kept_id
+      from securities s
+    ) ranked
+    where id <> kept_id
+    """)
+
+    execute("""
+    delete from holdings h
+    using duplicates d
+    where h.security_id = d.id
+      and (not h.reported_by_bank or exists (
+        select 1 from holdings kept
+        where kept.security_id = d.kept_id and kept.account_id = h.account_id
+          and kept.date = h.date and kept.reported_by_bank
+      ))
+    """)
+
+    execute("""
+    delete from holdings kept
+    using duplicates d, holdings h
+    where kept.security_id = d.kept_id and h.security_id = d.id
+      and kept.account_id = h.account_id and kept.date = h.date
+    """)
+
+    for table <- ~w(holdings trades) do
+      execute("""
+      update #{table} t set security_id = d.kept_id from duplicates d where t.security_id = d.id
+      """)
+    end
+
+    execute("delete from security_prices where security_id in (select id from duplicates)")
+    execute("delete from securities where id in (select id from duplicates)")
   end
 
   defp replace_holdings do
