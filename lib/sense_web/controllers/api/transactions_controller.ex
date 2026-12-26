@@ -5,26 +5,19 @@ defmodule SenseWeb.Api.TransactionsController do
 
   alias Sense.{TransactionEditing, Transactions}
   alias Sense.Transactions.Filters
-  alias SenseWeb.PageNumber
-
-  @maximum_page_size 100
 
   @doc "A split transaction isn't listed, only its parts are."
   def index(conn, params) do
     user_id = conn.assigns.user_id
-    page = PageNumber.from_params(params)
-
-    page_size =
-      case Integer.parse(params["per_page"] || "") do
-        {size, ""} when size in 1..@maximum_page_size -> size
-        _ -> @maximum_page_size
-      end
+    {page, page_size} = page_number_and_size(params)
 
     filters = %{
       Filters.from_params(%{
         "account_id" => params["account_id"],
         "from" => params["start_date"],
-        "to" => params["end_date"]
+        "to" => params["end_date"],
+        "type" => params["type"],
+        "search" => params["search"]
       })
       | category_id: params["category_ids"]
     }
@@ -34,12 +27,7 @@ defmodule SenseWeb.Api.TransactionsController do
 
     json(conn, %{
       transactions: Enum.map(transactions, &transaction/1),
-      pagination: %{
-        page: page,
-        per_page: page_size,
-        total_count: count,
-        total_pages: max(ceil(count / page_size), 1)
-      }
+      pagination: pagination(page, page_size, count)
     })
   end
 
@@ -48,17 +36,20 @@ defmodule SenseWeb.Api.TransactionsController do
   end
 
   def create(conn, %{"transaction" => params}) do
-    with {:ok, amount} <- TransactionEditing.parse_amount(params["amount"]),
+    user_id = conn.assigns.user_id
+
+    with {:ok, amount} <- parse_amount(params),
+         {:ok, merchant_name} <- merchant_name(user_id, params["merchant_id"]),
          {:ok, date} <- parse_date(params["date"]),
          {:ok, created} <-
-           TransactionEditing.create(conn.assigns.user_id, %{
+           TransactionEditing.create(user_id, %{
              account_id: params["account_id"],
              name: params["name"],
              date: date,
-             amount: in_direction(amount, params["nature"]),
+             amount: amount,
              notes: params["notes"],
              category_id: params["category_id"],
-             merchant_name: params["merchant_id"],
+             merchant_name: merchant_name,
              request_id: params["external_id"]
            }) do
       conn |> put_status(:created) |> json(transaction(created))
@@ -67,25 +58,57 @@ defmodule SenseWeb.Api.TransactionsController do
     end
   end
 
-  # The app's edit screen only changes these fields.
   def update(conn, %{"id" => id, "transaction" => params}) do
     with_transaction(conn, id, fn transaction ->
-      changes =
-        for {field, app_field} <- [
-              {"name", "name"},
-              {"notes", "notes"},
-              {"category_id", "category_id"},
-              {"merchant_name", "merchant_id"}
-            ],
-            value = params[app_field],
-            into: %{},
-            do: {field, value}
+      user_id = conn.assigns.user_id
 
-      case TransactionEditing.update(conn.assigns.user_id, transaction.id, changes) do
-        {:ok, updated} -> json(conn, transaction(updated))
+      with {:ok, changes} <- changes(user_id, params),
+           {:ok, updated} <- TransactionEditing.update(user_id, transaction.id, changes) do
+        json(conn, transaction(updated))
+      else
         {:error, message} -> invalid(conn, message)
       end
     end)
+  end
+
+  # A field that isn't sent stays the same. A null or empty one is cleared.
+  defp changes(user_id, params) do
+    with {:ok, amount} <- changed_amount(params),
+         {:ok, merchant} <- changed_merchant(user_id, params) do
+      {:ok,
+       params
+       |> Map.take(["name", "notes", "category_id", "date"])
+       |> Map.merge(amount)
+       |> Map.merge(merchant)}
+    end
+  end
+
+  # `TransactionEditing.update/3` takes amounts like its form shows them, positive for money in.
+  defp changed_amount(%{"amount" => _} = params) do
+    with {:ok, amount} <- parse_amount(params),
+         do: {:ok, %{"amount" => amount |> Decimal.negate() |> decimal()}}
+  end
+
+  defp changed_amount(_params), do: {:ok, %{}}
+
+  defp changed_merchant(user_id, %{"merchant_id" => id}) do
+    with {:ok, name} <- merchant_name(user_id, id), do: {:ok, %{"merchant_name" => name}}
+  end
+
+  defp changed_merchant(_user_id, _params), do: {:ok, %{}}
+
+  defp merchant_name(_user_id, id) when id in [nil, ""], do: {:ok, nil}
+
+  defp merchant_name(user_id, id) do
+    case Enum.find(Transactions.list_merchant_names(user_id), &(merchant(&1).id == id)) do
+      nil -> {:error, "Choose a merchant from the list."}
+      name -> {:ok, name}
+    end
+  end
+
+  defp parse_amount(params) do
+    with {:ok, amount} <- TransactionEditing.parse_amount(params["amount"]),
+         do: {:ok, in_direction(amount, params["nature"])}
   end
 
   def delete(conn, %{"id" => id}) do

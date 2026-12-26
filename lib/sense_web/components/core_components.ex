@@ -17,31 +17,44 @@ defmodule SenseWeb.CoreComponents do
     <header class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
       <h1 class="text-2xl font-medium">{@title}</h1>
       {render_slot(@inner_block)}
-      <div :if={@actions != []} class="ml-auto flex shrink-0 items-center gap-2">
+      <div :if={@actions != []} class="ml-auto flex max-w-full items-center gap-2">
         {render_slot(@actions)}
       </div>
     </header>
     """
   end
 
-  attr :previous, :string, required: true
-  attr :next, :any, required: true, doc: "nil or false to leave the link out"
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :options, :list, required: true, doc: "from `SenseWeb.DateRange.options/3`"
+  attr :selected, Date, required: true, doc: "the first day"
 
-  def month_links(assigns) do
+  @doc "Sends \"choose_first_day\" with the chosen range's first day as `from`."
+  def date_range_select(assigns) do
     ~H"""
-    <nav aria-label="Month" class="flex">
-      <.link
-        patch={@previous}
-        aria-label="Previous month"
-        class="px-2.5 py-1 text-muted hover:text-text"
-      >←</.link>
-      <.link
-        :if={@next}
-        patch={@next}
-        aria-label="Next month"
-        class="px-2.5 py-1 text-muted hover:text-text"
-      >→</.link>
-    </nav>
+    <form id={@id} phx-change="choose_first_day">
+      <select name="from" aria-label={@label} class="field">
+        <%= for {year, ranges} <- @options do %>
+          <option
+            :for={{first_day, label} <- ranges}
+            :if={length(ranges) == 1}
+            value={first_day}
+            selected={first_day == to_string(@selected)}
+          >
+            {label}
+          </option>
+          <optgroup :if={length(ranges) > 1} label={year} class="bg-raised">
+            <option
+              :for={{first_day, label} <- ranges}
+              value={first_day}
+              selected={first_day == to_string(@selected)}
+            >
+              {label}
+            </option>
+          </optgroup>
+        <% end %>
+      </select>
+    </form>
     """
   end
 
@@ -53,7 +66,7 @@ defmodule SenseWeb.CoreComponents do
   def figure(assigns) do
     ~H"""
     <div>
-      <dt class="text-muted">{@label}</dt>
+      <dt class="text-muted first-letter:uppercase">{@label}</dt>
       <dd class={["text-2xl", @class]}>{@value}</dd>
       <dd :if={@inner_block != []} class="text-muted">{render_slot(@inner_block)}</dd>
     </div>
@@ -101,7 +114,8 @@ defmodule SenseWeb.CoreComponents do
 
   attr :id, :string, required: true
   attr :title, :string, required: true
-  attr :target, :any, required: true, doc: "the live component that handles \"close\""
+  attr :target, :any, default: nil, doc: "what handles \"close\", or nil for the page"
+  attr :wide, :boolean, default: false
   slot :icon
   slot :subtitle
   slot :inner_block, required: true
@@ -113,7 +127,10 @@ defmodule SenseWeb.CoreComponents do
       aria-labelledby={"#{@id}-title"}
       phx-hook=".Modal"
       phx-mounted={JS.ignore_attributes("open")}
-      class="mx-auto mt-[min(6rem,8vh)] max-h-[84vh] w-[calc(100%-2rem)] max-w-120 overflow-y-auto rounded-xl border border-line bg-raised text-text backdrop:bg-black/60"
+      class={[
+        "mx-auto mt-[min(6rem,8vh)] max-h-[84vh] w-[calc(100%-2rem)] overflow-y-auto rounded-xl border border-line bg-raised text-text backdrop:bg-black/60",
+        if(@wide, do: "max-w-160", else: "max-w-120")
+      ]}
     >
       <div class="p-6 pt-5">
         <header class="mb-4 flex items-start gap-3">

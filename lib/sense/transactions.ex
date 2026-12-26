@@ -75,9 +75,9 @@ defmodule Sense.Transactions do
     Repo.rows!(
       """
       select t.id::text, t.date, t.name, t.amount, t.excluded, 'Transaction' as type,
-             a.id::text as account_id, a.name as account_name,
+             a.id::text as account_id, a.name as account_name, a.type as account_type,
              t.category_id::text, c.name as category_name, c.color as category_color,
-             t.merchant_name, t.notes, t.kind, t.pending
+             t.merchant_name, nullif(trim(t.notes), '') as notes, t.kind, t.pending, t.created_at, t.updated_at
       #{@matching_transactions}
       order by #{order_sql(filters.sort)}
       limit $8 offset $9

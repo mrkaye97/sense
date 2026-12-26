@@ -73,8 +73,9 @@ A sync covers everyone's banks, whoever starts it.
 ## The Sure iOS app
 
 Enter the address of your Sense server in the app, then sign in with your usual email and
-password. Chat, tags, single sign-on, and resetting or deleting your account from the app
-don't work. A transaction from a bank can't be deleted.
+password. Bills, transfers, rules, sync history, account value updates, chat, tags, imports, exports
+and single sign-on don't work in the app. Neither do adding categories, changing trades, or
+resetting or deleting your account. A transaction from a bank can't be deleted.
 
 The app stays signed in with tokens that aren't stored anywhere. Changing someone's
 `password_digest` signs them out of the app on every device.

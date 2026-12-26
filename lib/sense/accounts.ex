@@ -3,7 +3,8 @@ defmodule Sense.Accounts do
 
   @account_columns """
   a.id::text, a.name, a.type, a.subtype, a.classification, a.institution_name,
-  a.balance, a.cash_balance, a.status, a.plaid_item_id::text as bank_id
+  a.balance, a.cash_balance, a.status, a.plaid_item_id::text as bank_id,
+  a.created_at, a.updated_at
   """
 
   @doc "A SQL condition on the accounts alias `a`."
@@ -56,7 +57,7 @@ defmodule Sense.Accounts do
         from holdings
         where account_id::text = $1 and reported_by_bank
       )
-      select s.ticker, s.name, h.qty, h.price, h.amount, h.cost_basis, h.date
+      select h.security_id::text, s.ticker, s.name, h.qty, h.price, h.amount, h.cost_basis, h.date
       from holdings h
       join securities s on s.id = h.security_id
       cross join latest_snapshot
@@ -76,6 +77,26 @@ defmodule Sense.Accounts do
       order by h.amount desc
       """,
       [account_id]
+    )
+  end
+
+  @doc "Newest first. A nil account or date doesn't filter."
+  def list_trades(user_id, account_id, from) do
+    Repo.rows!(
+      """
+      select t.id::text, t.date, t.name, t.amount, t.qty, t.price, t.investment_activity_label,
+             a.id::text as account_id, a.name as account_name, a.type as account_type,
+             s.id::text as security_id, s.ticker, s.name as security_name
+      from trades t
+      join accounts a on a.id = t.account_id
+      left join securities s on s.id = t.security_id
+      where a.user_id = $1::text::uuid
+        and a.status = 'active'
+        and ($2::text is null or a.id::text = $2)
+        and ($3::date is null or t.date >= $3)
+      order by t.date desc, t.created_at desc, t.id desc
+      """,
+      [user_id, account_id, from]
     )
   end
 

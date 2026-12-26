@@ -48,26 +48,52 @@ defmodule Sense.Spending do
   @doc """
   Total spent from the first date up to and including each day. Refunds are
   subtracted like in `net_spending_by_month_and_category/3`, so the last day of
-  a month adds up to the same total.
+  a month adds up to the same total. With a category, only counts that one and its
+  subcategories.
   """
-  def cumulative_daily_spending(user_id, from, to) do
+  def cumulative_daily_spending(user_id, from, to, category_id \\ nil) do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions}),
-      category_totals as (
-        select day::date as date, r.top_level_category_id, sum(r.amount) as total
+      daily_totals as (
+        select date, top_level_category_id, sum(amount) as total
+        from reportable_transactions
+        where (top_level_category_id is not null or amount > 0)
+          and ($4::text is null or $4 in (category_id::text, top_level_category_id::text))
+        group by 1, 2
+      ),
+      running_totals as (
+        select day::date as date,
+               sum(daily.total) over (partition by category.id order by day) as total
         from generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day') as day
-        left join reportable_transactions r
-          on r.date <= day and (r.top_level_category_id is not null or r.amount > 0)
-        group by day, r.top_level_category_id
+        cross join (select distinct top_level_category_id as id from daily_totals) category
+        left join daily_totals daily
+          on daily.date = day and daily.top_level_category_id is not distinct from category.id
       )
-      select date, sum(greatest(total, 0)) as total
-      from category_totals
-      group by date
-      order by date
+      select day::date as date, coalesce(sum(greatest(total, 0)), 0) as total
+      from generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day') as day
+      left join running_totals on running_totals.date = day
+      group by day
+      order by day
       """,
-      [from, to, user_id]
+      [from, to, user_id, category_id]
     )
+  end
+
+  @doc """
+  Spending minus refunds of a category and its subcategories, but at least zero, keyed by
+  the first day of each month.
+  """
+  def net_spending_by_month(user_id, category_id, from, to) do
+    """
+    with reportable_transactions as (#{@reportable_transactions})
+    select date_trunc('month', date::timestamp)::date as month, greatest(sum(amount), 0) as total
+    from reportable_transactions
+    where $4 in (category_id::text, top_level_category_id::text)
+    group by 1
+    """
+    |> Repo.rows!([from, to, user_id, category_id])
+    |> Map.new(&{&1.month, &1.total})
   end
 
   def pending_spending(user_id, from, to) do

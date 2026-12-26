@@ -62,6 +62,35 @@ defmodule SenseWeb.AppTest do
     refute html =~ "Corner shop"
   end
 
+  test "a category is compared with the same dates a year earlier, with its subcategories", %{
+    conn: conn,
+    card: card,
+    groceries: groceries
+  } do
+    Repo.query!(
+      "insert into categories (user_id, name, parent_id) select user_id, 'Bakery', id from categories"
+    )
+
+    [bakery] = Repo.rows!("select id::text from categories where name = 'Bakery'")
+    insert_transaction(card, "Croissants", 25, "standard", bakery.id)
+    insert_transaction(card, "Bread last year", 60, "standard", bakery.id)
+
+    Repo.query!(
+      "update transactions set date = date - interval '1 year' where name = 'Bread last year'"
+    )
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+
+    {:ok, page, _html} = live(conn, ~p"/categories/#{groceries}?by=month&compare=last_year")
+    assert has_element?(page, "#comparison", "$75.00")
+    assert has_element?(page, "#comparison", "$60.00")
+    assert has_element?(page, "#comparison", "$15.00 more")
+
+    page |> form("#category", %{category_id: bakery.id}) |> render_change()
+    assert has_element?(page, "#comparison", "$25.00")
+    assert has_element?(page, "#comparison", "$35.00 less")
+  end
+
   test "the retirement page forecasts savings from the last year's income and spending", %{
     conn: conn
   } do

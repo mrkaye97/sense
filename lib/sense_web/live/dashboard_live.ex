@@ -1,7 +1,7 @@
 defmodule SenseWeb.DashboardLive do
   use SenseWeb, :live_view
 
-  import SenseWeb.{CategoryIcon, LineChart}
+  import SenseWeb.{CategoryIcon, LineChart, SpendingComponents}
 
   alias Sense.{
     Accounts,
@@ -15,25 +15,26 @@ defmodule SenseWeb.DashboardLive do
   }
 
   alias Sense.Transactions.Filters
-  alias SenseWeb.{Period, TransactionModal}
+  alias SenseWeb.{DateRange, Period, TransactionModal}
 
   @review_limit 6
   @recent_limit 8
+  @fewest_months_shown 6
+  @most_months_shown 12
 
   def handle_params(params, _uri, socket) do
-    today = Today.date(socket.assigns.user_id)
-    month = month_from_params(params, today)
+    user_id = socket.assigns.user_id
+    today = Today.date(user_id)
+    first_date = BalanceHistory.first_date(user_id) || today
 
     {:noreply,
      socket
      |> assign(
        page_title: "Dashboard",
        today: today,
+       first_date: first_date,
        period: Period.key(params),
-       month: month,
-       month_end: Enum.min([Date.end_of_month(month), today], Date),
-       previous_month: Date.shift(month, month: -1),
-       is_current_month: month == Date.beginning_of_month(today),
+       range: DateRange.from_params(params, first_date, today),
        shows_all_to_review: false,
        chosen_category_ids: %{},
        editing_id: nil
@@ -41,8 +42,21 @@ defmodule SenseWeb.DashboardLive do
      |> load()}
   end
 
+  def handle_event("choose_first_day", %{"from" => first_day}, socket) do
+    %{period: period, range: range} = socket.assigns
+    {:noreply, push_patch(socket, to: dashboard_path(period, %{by: range.kind, from: first_day}))}
+  end
+
+  def handle_event("choose_dates", %{"from" => from, "to" => to}, socket) do
+    params = %{by: "custom", from: from, to: to}
+
+    if from != "" and to != "" and from <= to,
+      do: {:noreply, push_patch(socket, to: dashboard_path(socket.assigns.period, params))},
+      else: {:noreply, socket}
+  end
+
   def handle_event("create_budget", _params, socket) do
-    Budgets.create(socket.assigns.user_id, socket.assigns.month)
+    Budgets.create(socket.assigns.user_id, socket.assigns.range.from)
     {:noreply, load(socket)}
   end
 
@@ -82,9 +96,7 @@ defmodule SenseWeb.DashboardLive do
   def handle_info({TransactionModal, :saved}, socket), do: {:noreply, load(socket)}
 
   defp load(socket) do
-    %{user_id: user_id, today: today, period: period} = socket.assigns
-    %{month: month, month_end: month_end} = socket.assigns
-    previous_month = socket.assigns.previous_month
+    %{user_id: user_id, today: today, period: period, range: range} = socket.assigns
     accounts = Accounts.list_open_accounts(user_id)
     categories = Categories.list(user_id)
 
@@ -93,47 +105,77 @@ defmodule SenseWeb.DashboardLive do
       net_worth: Accounts.net_worth(accounts),
       net_worth_history:
         BalanceHistory.net_worth(user_id, Period.first_date(period, user_id, today), today),
-      spending: Spending.cumulative_daily_spending(user_id, month, month_end),
+      spending: Spending.cumulative_daily_spending(user_id, range.from, range.until),
       previous_spending:
-        Spending.cumulative_daily_spending(
-          user_id,
-          previous_month,
-          Date.end_of_month(previous_month)
-        ),
-      pending: Spending.pending_spending(user_id, month, month_end),
-      budget: Budgets.get(user_id, month),
+        Spending.cumulative_daily_spending(user_id, range.previous_from, range.previous_to),
+      totals: totals_by_top_level_category(user_id, range.from, range.until),
+      previous_totals:
+        totals_by_top_level_category(user_id, range.previous_from, range.previous_until),
+      pending: Spending.pending_spending(user_id, range.from, range.until),
+      budget: if(range.kind == "month", do: Budgets.get(user_id, range.from)),
       months:
-        Spending.monthly_income_and_expenses(user_id, Date.shift(month, month: -5), month_end),
+        Spending.monthly_income_and_expenses(user_id, first_month_shown(range), range.until),
       categories: categories,
       categories_by_id: Map.new(categories, &{&1.id, &1}),
-      to_review: Spending.list_transactions_to_review(user_id, month, month_end),
-      recent: Transactions.list(user_id, %Filters{from: month, to: month_end}, @recent_limit, 0)
+      to_review: Spending.list_transactions_to_review(user_id, range.from, range.until),
+      recent:
+        Transactions.list(
+          user_id,
+          %Filters{from: range.from, to: range.until},
+          @recent_limit,
+          0
+        )
     )
+  end
+
+  # Uncategorized money in is `:uncategorized_income`, because it isn't a refund.
+  defp totals_by_top_level_category(user_id, from, to) do
+    user_id
+    |> Spending.totals_by_category(from, to)
+    |> Enum.group_by(fn row ->
+      if row.top_level_category_id == nil and Decimal.negative?(row.total),
+        do: :uncategorized_income,
+        else: row.top_level_category_id
+    end)
+    |> Map.new(fn {category_id, rows} -> {category_id, total(rows, & &1.total)} end)
+  end
+
+  defp first_month_shown(range) do
+    months = (range.until.year - range.from.year) * 12 + range.until.month - range.from.month + 1
+    shown = months |> max(@fewest_months_shown) |> min(@most_months_shown)
+    range.until |> Date.beginning_of_month() |> Date.shift(month: 1 - shown)
   end
 
   def render(assigns) do
     ~H"""
     <Layouts.app current_page={:dashboard}>
-      <.page_header title={month(@month)}>
-        <.month_links
-          previous={dashboard_path(@period, @previous_month)}
-          next={!@is_current_month && dashboard_path(@period, Date.shift(@month, month: 1))}
+      <.page_header title={DateRange.label(@range)}>
+        <.date_range_picker
+          range={@range}
+          first_date={@first_date}
+          today={@today}
+          path_for={&dashboard_path(@period, &1)}
         />
       </.page_header>
 
       <div class="grid grid-cols-1 gap-x-12 gap-y-9 lg:grid-cols-[minmax(0,1fr)_22.5rem]">
         <div class="space-y-9">
-          <.month_spending
-            month={@month}
-            previous_month={@previous_month}
-            days_left={@is_current_month && Date.diff(Date.end_of_month(@month), @today) + 1}
+          <.spending_over_time
+            range={@range}
             spending={@spending}
             previous_spending={@previous_spending}
             pending={@pending}
             budget={@budget}
-            income={List.last(@months).income}
+            income={income(@totals)}
           />
-          <.budget budget={@budget} month={@month} />
+          <.budget :if={@range.kind == "month"} budget={@budget} range={@range} />
+          <.spending_by_category
+            :if={@range.kind != "month"}
+            range={@range}
+            totals={@totals}
+            previous_totals={@previous_totals}
+            categories_by_id={@categories_by_id}
+          />
         </div>
         <div class="space-y-9">
           <.review
@@ -153,7 +195,7 @@ defmodule SenseWeb.DashboardLive do
             history={@net_worth_history}
             accounts={@accounts}
             period={@period}
-            month={@month}
+            range={@range}
           />
         </div>
       </div>
@@ -169,45 +211,48 @@ defmodule SenseWeb.DashboardLive do
     """
   end
 
-  attr :month, Date, required: true
-  attr :previous_month, Date, required: true
-  attr :days_left, :any, required: true, doc: "false for a past month"
+  attr :range, DateRange, required: true
   attr :spending, :list, required: true
   attr :previous_spending, :list, required: true
   attr :pending, Decimal, required: true
   attr :budget, :map, required: true
   attr :income, Decimal, required: true
 
-  defp month_spending(assigns) do
+  defp spending_over_time(assigns) do
+    %{range: range, budget: budget, income: income} = assigns
     spent = List.last(assigns.spending).total
 
     same_day =
-      if assigns.days_left, do: Enum.at(assigns.previous_spending, length(assigns.spending) - 1)
+      if range.in_progress,
+        do: Enum.at(assigns.previous_spending, length(assigns.spending) - 1)
 
     previously_spent = (same_day || List.last(assigns.previous_spending)).total
-    budgeted = assigns.budget && total(assigns.budget.categories, & &1.available)
+    budgeted = budget && total(budget.categories, & &1.available)
 
     assigns =
       assign(assigns,
         spent: spent,
         difference: Decimal.sub(spent, previously_spent),
+        days_left: range.in_progress && Date.diff(range.to, range.until) + 1,
         budgeted: budgeted,
-        left: budgeted && Decimal.sub(budgeted, spent)
+        left: budgeted && Decimal.sub(budgeted, spent),
+        saved: Decimal.sub(income, spent)
       )
 
     ~H"""
     <section>
-      <dl class="mb-5 flex flex-wrap items-end gap-x-8 gap-y-4">
-        <div>
-          <dt class="text-muted">Spent</dt>
-          <dd class="text-5xl tracking-tight proportional-nums">{money(@spent)}</dd>
-          <dd class="mt-1 text-muted">
-            <span class={Decimal.negative?(@difference) && "text-positive"}>{money(
-              Decimal.abs(@difference)
-            )} {if Decimal.negative?(@difference), do: "less", else: "more"}</span>
-            than {if @days_left, do: "by this day "}in {Calendar.strftime(@previous_month, "%B")}
-          </dd>
-        </div>
+      <dl class="mb-5 grid gap-x-6 gap-y-4 *:min-h-18 sm:max-xl:*:min-h-23 sm:grid-cols-[1.7fr_1fr_1.4fr]">
+        <.figure label="Spent" value={money(@spent)}>
+          <span class={Decimal.negative?(@difference) && "text-positive"}>{money(
+            Decimal.abs(@difference)
+          )} {if Decimal.negative?(@difference), do: "less", else: "more"}</span>
+          than {if @days_left,
+            do: "by #{DateRange.previous_until_label(@range)}",
+            else: "in #{DateRange.previous_label(@range)}"}
+        </.figure>
+        <.figure label="Income" value={money(@income)}>
+          <span :if={@budget && @budget.expected_income}>of {money(@budget.expected_income)} expected</span>
+        </.figure>
         <.figure
           :if={@budget}
           label="Left in budget"
@@ -218,44 +263,115 @@ defmodule SenseWeb.DashboardLive do
           <span :if={@days_left && Decimal.positive?(@pending)}> · {money(@pending)} pending</span>
           <span :if={!@days_left}>of {money(@budgeted)}</span>
         </.figure>
-        <.figure label="Income" value={money(@income)}>
-          <span :if={@budget && @budget.expected_income}>of {money(@budget.expected_income)} expected</span>
+        <.figure
+          :if={!@budget}
+          label="Income minus spending"
+          value={money(@saved)}
+          class={Decimal.negative?(@saved) && "text-negative"}
+        >
+          <span :if={Decimal.positive?(@saved)}>{percent(@saved, @income)} of income</span>
         </.figure>
       </dl>
-      <ul class="flex flex-wrap justify-end gap-x-4 text-xs text-muted" aria-hidden="true">
-        <li class="flex items-center gap-1.5">
-          <span class="w-4 border-t-2 border-accent"></span>{Calendar.strftime(@month, "%B")}
-        </li>
-        <li class="flex items-center gap-1.5">
-          <span class="w-4 border-t-2 border-faint"></span>{Calendar.strftime(@previous_month, "%B")}
-        </li>
-        <li :if={@budget} class="flex items-center gap-1.5">
-          <span class="w-4 border-t border-dashed border-muted"></span>Budget {money(@budgeted)}
-        </li>
-      </ul>
-      <.line_chart
-        id="spending-chart"
-        label={"Total spent by day in #{month(@month)}, compared with #{month(@previous_month)}"}
-        class="h-60"
-        includes_zero
-        limit={@budgeted}
-        x_labels={[{0, "1"}, {9, "10"}, {19, "20"}]}
-        lines={[
-          %{points: Enum.map(@spending, &spending_point/1), class: "text-accent"},
-          %{points: Enum.map(@previous_spending, &spending_point/1), class: "text-faint"}
-        ]}
+      <.spending_comparison_chart
+        range={@range}
+        spending={@spending}
+        previous_spending={@previous_spending}
+        budgeted={@budgeted}
       />
     </section>
     """
   end
 
+  # A category with more money in than out counts as income.
+  defp income(totals) do
+    totals
+    |> Map.values()
+    |> Enum.filter(&Decimal.negative?/1)
+    |> total(&Decimal.negate/1)
+  end
+
+  attr :range, DateRange, required: true
+  attr :totals, :map, required: true, doc: "by top-level category id"
+  attr :previous_totals, :map, required: true
+  attr :categories_by_id, :map, required: true
+
+  defp spending_by_category(assigns) do
+    %{totals: totals, previous_totals: previous_totals} = assigns
+    zero = Decimal.new(0)
+
+    rows =
+      for id <- Enum.uniq(Map.keys(totals) ++ Map.keys(previous_totals)),
+          spent = Decimal.max(totals[id] || zero, zero),
+          previous = Decimal.max(previous_totals[id] || zero, zero),
+          Decimal.positive?(spent) or Decimal.positive?(previous) do
+        %{id: id, category: assigns.categories_by_id[id], spent: spent, previous: previous}
+      end
+
+    rows = Enum.sort_by(rows, & &1.spent, {:desc, Decimal})
+    assigns = assign(assigns, rows: rows, largest: if(rows != [], do: hd(rows).spent))
+
+    ~H"""
+    <.section title="Spending by category">
+      <:actions>
+        <span :if={@range.in_progress} class="hidden text-muted sm:inline">
+          Compared with the same days in {DateRange.previous_label(@range)}
+        </span>
+      </:actions>
+      <p :if={@rows == []} class="py-1.5 text-muted">No spending in these dates.</p>
+      <table :if={@rows != []} class="w-full sm:table-fixed">
+        <thead>
+          <tr class="text-muted">
+            <th class="pb-1 text-left font-normal">Category</th>
+            <th class="hidden sm:table-cell sm:w-1/4"></th>
+            <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
+            <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Before</th>
+            <th class="pb-1 text-right font-normal sm:w-28">Change</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={row <- @rows}>
+            <td class="py-1.5 pr-4">
+              <.link
+                navigate={
+                  if(row.id,
+                    do: ~p"/categories/#{row.id}?#{DateRange.to_params(@range)}",
+                    else: uncategorized_path(@range)
+                  )
+                }
+                class="flex items-center gap-2.5 hover:underline"
+              >
+                <.category_icon
+                  name={row.category && row.category.name}
+                  color={row.category && row.category.color}
+                />{if row.category, do: row.category.name, else: "Uncategorized"}
+              </.link>
+            </td>
+            <td class="hidden w-1/4 pr-6 sm:table-cell">
+              <div
+                class="h-1.5 rounded-full bg-faint"
+                style={"width: #{percent_of(row.spent, @largest)}%"}
+              >
+              </div>
+            </td>
+            <td class="text-right">{money(row.spent)}</td>
+            <td class="hidden pl-3 text-right text-muted sm:table-cell">{money(row.previous)}</td>
+            <td class="pl-3 text-right text-muted">
+              {signed_money(Decimal.sub(row.spent, row.previous))}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </.section>
+    """
+  end
+
   attr :budget, :map, required: true
-  attr :month, Date, required: true
+  attr :range, DateRange, required: true
 
   defp budget(%{budget: nil} = assigns) do
     ~H"""
     <.section title="Budget">
-      <p class="mb-3 text-muted">There is no budget for {month(@month)}.</p>
+      <p class="mb-3 text-muted">There is no budget for {DateRange.label(@range)}.</p>
       <button type="button" phx-click="create_budget" class="button-primary">Copy the previous budget</button>
     </.section>
     """
@@ -272,25 +388,25 @@ defmodule SenseWeb.DashboardLive do
     <.section title="Budget">
       <:actions>
         <.link
-          navigate={~p"/budgets?#{%{month: month_param(@month)}}"}
+          navigate={~p"/budgets?#{%{month: Calendar.strftime(@range.from, "%Y-%m")}}"}
           class="accent-link"
         >Edit budget</.link>
       </:actions>
-      <table class="w-full">
+      <table class="w-full sm:table-fixed">
         <thead>
           <tr class="text-muted">
             <th class="pb-1 text-left font-normal">Category</th>
-            <th class="pb-1 text-left font-normal">Used</th>
-            <th class="pb-1 text-right font-normal">Spent</th>
-            <th class="pb-1 text-right font-normal">Left</th>
-            <th class="hidden pb-1 text-right font-normal sm:table-cell">Budget</th>
+            <th class="pb-1 text-left font-normal sm:w-1/4">Used</th>
+            <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
+            <th class="pb-1 text-right font-normal sm:w-28">Left</th>
+            <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Budget</th>
           </tr>
         </thead>
         <tbody>
           <tr :for={category <- @categories}>
             <td class="py-1.5 pr-4">
               <.link
-                navigate={category_path(category.id, @month)}
+                navigate={~p"/categories/#{category.id}?#{DateRange.to_params(@range)}"}
                 class="flex items-center gap-2.5 hover:underline"
               >
                 <.category_icon name={category.name} color={category.color} />{category.name}
@@ -311,7 +427,7 @@ defmodule SenseWeb.DashboardLive do
           <tr :if={Decimal.positive?(@budget.uncategorized_spent)}>
             <td class="py-1.5 pr-4" colspan="2">
               <.link
-                navigate={category_path("uncategorized", @month)}
+                navigate={uncategorized_path(@range)}
                 class="flex items-center gap-2.5 hover:underline"
               >
                 <.category_icon />Uncategorized
@@ -436,35 +552,6 @@ defmodule SenseWeb.DashboardLive do
     """
   end
 
-  attr :transaction, :map, required: true
-
-  defp transaction_summary(assigns) do
-    ~H"""
-    <div class="flex justify-between gap-3">
-      <div class="min-w-0">
-        <p class="truncate" title={@transaction.name}>
-          <button
-            type="button"
-            phx-click="edit_transaction"
-            phx-value-id={@transaction.id}
-            class="cursor-pointer after:absolute after:inset-0"
-          >{@transaction.name}</button>
-        </p>
-        <p class="truncate text-xs text-muted">
-          {Calendar.strftime(@transaction.date, "%b %-d")} · {@transaction.account_name}<span :if={
-            @transaction[:pending]
-          }> · pending</span>
-        </p>
-      </div>
-      <p>
-        {if Decimal.negative?(@transaction.amount),
-          do: signed_money(Decimal.negate(@transaction.amount)),
-          else: money(@transaction.amount)}
-      </p>
-    </div>
-    """
-  end
-
   attr :months, :list, required: true
 
   defp income_and_expenses(assigns) do
@@ -482,26 +569,28 @@ defmodule SenseWeb.DashboardLive do
           </li>
         </ul>
       </:actions>
-      <ul class="grid grid-cols-6 gap-1 text-center">
+      <ul class="grid auto-cols-fr grid-flow-col gap-1 text-center">
         <li
           :for={row <- @months}
           title={"Income #{money(row.income)}, expenses #{money(row.expenses)}"}
         >
           <div class="flex h-28 items-end justify-center gap-0.5 border-b border-line">
             <div
-              class="w-5 rounded-t bg-income"
+              class="max-w-5 flex-1 rounded-t bg-income"
               style={"height: #{percent_of(row.income, @largest)}%"}
             >
             </div>
             <div
-              class="w-5 rounded-t bg-expenses"
+              class="max-w-5 flex-1 rounded-t bg-expenses"
               style={"height: #{percent_of(row.expenses, @largest)}%"}
             >
             </div>
           </div>
-          <p class="mt-1">{Calendar.strftime(row.month, "%b")}</p>
+          <p class="mt-1 text-xs leading-5">
+            {Calendar.strftime(row.month, "%b")}
+          </p>
           <p class="sr-only">Income {money(row.income)}, expenses {money(row.expenses)}, net</p>
-          <p class="text-xs text-muted">{net(row)}</p>
+          <p class="h-4 text-xs text-muted">{if length(@months) <= 6, do: net(row)}</p>
         </li>
       </ul>
     </.section>
@@ -512,12 +601,14 @@ defmodule SenseWeb.DashboardLive do
   attr :history, :list, required: true
   attr :accounts, :list, required: true
   attr :period, :string, required: true
-  attr :month, Date, required: true
+  attr :range, DateRange, required: true
 
   defp net_worth(assigns) do
     ~H"""
     <.section title="Net worth">
-      <:actions><.period_links selected={@period} path_for={&dashboard_path(&1, @month)} /></:actions>
+      <:actions>
+        <.period_links selected={@period} path_for={&dashboard_path(&1, DateRange.to_params(@range))} />
+      </:actions>
       <p class="text-2xl">{money(@net_worth)}</p>
       <p class="text-muted">
         {signed_money(change(@history))} since {short_date(hd(@history).date)}
@@ -548,25 +639,13 @@ defmodule SenseWeb.DashboardLive do
     """
   end
 
-  defp month_from_params(params, today) do
-    with month when is_binary(month) <- params["month"],
-         {:ok, date} <- Date.from_iso8601(month <> "-01"),
-         false <- Date.after?(date, today) do
-      date
-    else
-      _ -> Date.beginning_of_month(today)
-    end
-  end
-
   defp review_limit, do: @review_limit
 
-  defp month_param(month), do: Calendar.strftime(month, "%Y-%m")
+  defp dashboard_path(period, range_params),
+    do: ~p"/?#{Map.put(range_params, :period, period)}"
 
-  defp dashboard_path(period, month),
-    do: ~p"/?#{%{period: period, month: month_param(month)}}"
-
-  defp category_path(category_id, month) do
-    filters = %Filters{category_id: category_id, from: month, to: Date.end_of_month(month)}
+  defp uncategorized_path(range) do
+    filters = %Filters{category_id: "uncategorized", from: range.from, to: range.to}
     ~p"/transactions?#{Filters.to_params(filters)}"
   end
 
@@ -603,9 +682,6 @@ defmodule SenseWeb.DashboardLive do
 
   defp balance_point(%{date: date, value: value}),
     do: %{label: short_date(date), value: value, text: money(value)}
-
-  defp spending_point(%{date: date, total: total}),
-    do: %{label: short_date(date), value: total, text: money(total)}
 
   defp largest_monthly_amount(months) do
     months |> Enum.flat_map(&[&1.income, &1.expenses]) |> Enum.reduce(&Decimal.max/2)

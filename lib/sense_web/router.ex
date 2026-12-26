@@ -20,7 +20,8 @@ defmodule SenseWeb.Router do
 
   get "/up", SenseWeb.HealthController, :show
 
-  # The Sure app decides these paths and what they answer.
+  # Sure's two apps decide these paths and what they answer. The Swift app refuses a
+  # whole answer when a field is missing, or when an id isn't a UUID.
   scope "/api/v1", SenseWeb.Api do
     pipe_through :api
 
@@ -34,6 +35,7 @@ defmodule SenseWeb.Router do
     get "/accounts/:id", AccountsController, :show
     get "/balances", AccountsController, :balances
     get "/holdings", AccountsController, :holdings
+    get "/trades", AccountsController, :trades
     get "/balance_sheet", AccountsController, :balance_sheet
 
     get "/transactions", TransactionsController, :index
@@ -58,6 +60,7 @@ defmodule SenseWeb.Router do
 
     get "/cash_flow", CashFlowController, :show
     get "/family_settings", CashFlowController, :family_settings
+    get "/insights", CashFlowController, :insights
   end
 
   scope "/", SenseWeb do
@@ -76,6 +79,7 @@ defmodule SenseWeb.Router do
       live "/accounts/:id", AccountLive
       live "/transactions", TransactionsLive
       live "/budgets", BudgetsLive
+      live "/categories/:id", CategoryLive
       live "/retirement", RetirementLive
       live "/rules", RulesLive
       live "/import", ImportLive

@@ -3,8 +3,8 @@ defmodule SenseWeb.BudgetsLive do
 
   import SenseWeb.CategoryIcon
 
-  alias Sense.{Budgets, Categories, Spending, Today, TransactionEditing}
-  alias SenseWeb.CategoryModal
+  alias Sense.{BalanceHistory, Budgets, Categories, Spending, Today, TransactionEditing}
+  alias SenseWeb.{CategoryModal, DateRange}
 
   def handle_params(params, _uri, socket) do
     today = Today.date(socket.assigns.user_id)
@@ -20,11 +20,16 @@ defmodule SenseWeb.BudgetsLive do
      |> assign(
        page_title: "Budget",
        month: month,
+       month_options: month_options(socket.assigns.user_id, month, today),
        today: today,
        error: nil,
        editing_category_id: nil
      )
      |> load()}
+  end
+
+  def handle_event("choose_first_day", %{"from" => first_day}, socket) do
+    {:noreply, push_patch(socket, to: month_path(Date.from_iso8601!(first_day)))}
   end
 
   def handle_event("create", _params, socket) do
@@ -83,6 +88,13 @@ defmodule SenseWeb.BudgetsLive do
     |> assign(if(budget, do: Budgets.totals(budget), else: %{}))
   end
 
+  # Later months can be set up ahead of time.
+  defp month_options(user_id, month, today) do
+    first_date = Enum.min([BalanceHistory.first_date(user_id) || today, month], Date)
+    last_date = Enum.max([Date.shift(today, month: 3), month], Date)
+    DateRange.options("month", first_date, last_date)
+  end
+
   defp month_path(month), do: ~p"/budgets?#{%{month: Calendar.strftime(month, "%Y-%m")}}"
 
   defp transactions_path(month, category_id) do
@@ -93,12 +105,14 @@ defmodule SenseWeb.BudgetsLive do
     ~H"""
     <Layouts.app current_page={:budgets}>
       <.page_header title={month(@month)}>
-        <.month_links
-          previous={month_path(Date.shift(@month, month: -1))}
-          next={month_path(Date.shift(@month, month: 1))}
-        />
         <.error_message message={@error} />
         <:actions>
+          <.date_range_select
+            id="budget-month"
+            label="Month"
+            options={@month_options}
+            selected={@month}
+          />
           <button type="button" phx-click="edit_category" phx-value-id="new" class="button">New category</button>
         </:actions>
       </.page_header>

@@ -47,10 +47,19 @@ defmodule Sense.Budgets do
     end
   end
 
-  @doc "All budgets that are set up, newest first, without amounts."
+  @doc "All budgets that are set up, newest first, without their categories."
   def list(user_id) do
     Repo.rows!(
-      "select id::text, month from budgets where user_id = $1::text::uuid order by month desc",
+      """
+      select b.id::text, b.month, b.created_at, b.updated_at,
+             coalesce(sum(bc.budgeted_spending) filter (where c.parent_id is null), 0) as budgeted
+      from budgets b
+      left join budget_categories bc on bc.budget_id = b.id
+      left join categories c on c.id = bc.category_id
+      where b.user_id = $1::text::uuid
+      group by b.id
+      order by b.month desc
+      """,
       [user_id]
     )
   end

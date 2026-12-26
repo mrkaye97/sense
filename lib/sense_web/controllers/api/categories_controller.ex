@@ -1,7 +1,7 @@
 defmodule SenseWeb.Api.CategoriesController do
   use SenseWeb, :controller
 
-  import SenseWeb.Api.Response
+  import SenseWeb.Api.{Response, TransactionJSON}
 
   alias Sense.{Categories, Transactions}
 
@@ -17,21 +17,20 @@ defmodule SenseWeb.Api.CategoriesController do
           id: category.id,
           name: category.name,
           color: category.color,
+          icon: category_icon(),
           parent: category.parent_id && %{id: category.parent_id, name: category.parent_name},
           subcategories_count: Map.get(subcategory_counts, category.id, 0)
         }
       end
 
-    json(conn, %{categories: categories, pagination: single_page(categories)})
+    {categories, pagination} = page(categories, params)
+    json(conn, %{categories: categories, pagination: pagination})
   end
 
   def merchants(conn, _params) do
     json(
       conn,
-      for(
-        name <- Transactions.list_merchant_names(conn.assigns.user_id),
-        do: %{id: name, name: name}
-      )
+      conn.assigns.user_id |> Transactions.list_merchant_names() |> Enum.map(&merchant/1)
     )
   end
 

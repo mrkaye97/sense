@@ -21,7 +21,7 @@ defmodule Sense.SignIn do
   end
 
   def user(id) do
-    "select id::text, email, password_digest from users where id::text = $1"
+    "select id::text, email, password_digest, timezone, created_at, updated_at from users where id::text = $1"
     |> Repo.rows!([id])
     |> List.first()
   end

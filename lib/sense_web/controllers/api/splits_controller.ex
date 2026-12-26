@@ -83,7 +83,7 @@ defmodule SenseWeb.Api.SplitsController do
         json(conn, %{
           transaction_id: original.id,
           amount: money(original.amount),
-          amount_decimal: Decimal.to_string(original.amount, :normal),
+          amount_decimal: decimal(original.amount),
           currency: "USD",
           children: parts
         })

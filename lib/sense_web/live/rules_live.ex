@@ -1,6 +1,8 @@
 defmodule SenseWeb.RulesLive do
   use SenseWeb, :live_view
 
+  import SenseWeb.CategoryIcon
+
   alias Sense.{Accounts, Categories, RuleConditions, Rules}
 
   @type_labels %{
@@ -18,7 +20,7 @@ defmodule SenseWeb.RulesLive do
     "ends_with" => "ends with",
     "=" => "is",
     "!=" => "is not",
-    "matches_regex" => "matches the regular expression",
+    "matches_regex" => "matches regex",
     "is_null" => "is empty",
     "is_not_null" => "is not empty",
     ">" => "is more than",
@@ -63,7 +65,7 @@ defmodule SenseWeb.RulesLive do
   def handle_event("edit", %{"id" => id}, socket),
     do: {:noreply, start_editing(socket, Rules.get(socket.assigns.user_id, id))}
 
-  def handle_event("cancel", _params, socket),
+  def handle_event("close", _params, socket),
     do: {:noreply, assign(socket, editing: nil, error: nil)}
 
   def handle_event("change", params, socket) do
@@ -217,46 +219,31 @@ defmodule SenseWeb.RulesLive do
     Enum.any?(["fill_similar_merchants", "bayes_categorize"], &Map.has_key?(rule.actions, &1))
   end
 
-  defp describe_conditions(%{groups: []}, _assigns), do: "All transactions"
+  defp condition_value_text(%{operator: operator}, _accounts)
+       when operator in ["is_null", "is_not_null"],
+       do: nil
 
-  defp describe_conditions(rule, assigns) do
-    Enum.map_join(rule.groups, " and ", fn group ->
-      text = Enum.map_join(group, " or ", &describe_condition(&1, assigns))
-      if length(group) > 1 and length(rule.groups) > 1, do: "(#{text})", else: text
-    end)
-  end
-
-  defp describe_condition(condition, assigns) do
-    value =
-      case condition.type do
-        "transaction_account" -> name_of(assigns.accounts, condition.value, & &1.name)
-        "transaction_amount" -> condition.value |> Decimal.new() |> money()
-        "transaction_type" -> condition.value
-        _ -> if condition.value, do: "“#{condition.value}”"
-      end
-
-    "#{String.downcase(@type_labels[condition.type])} #{@operator_labels[condition.operator]} #{value}"
-  end
-
-  defp describe_action({"set_transaction_category", id}, assigns),
-    do: name_of(assigns.categories, id, & &1.full_name)
-
-  defp describe_action({"set_transaction_name", name}, _), do: "rename to “#{name}”"
-  defp describe_action({"exclude_transaction", _}, _), do: "exclude"
-  defp describe_action({"set_investment_activity_label", label}, _), do: "label as #{label}"
-
-  defp describe_action({"fill_similar_merchants", _}, _),
-    do: "copy the merchant of nearly identical names"
-
-  defp describe_action({"bayes_categorize", _}, _),
-    do: "guess the category from earlier transactions"
-
-  defp name_of(list, id, name) do
-    case Enum.find(list, &(&1.id == id)) do
+  defp condition_value_text(%{type: "transaction_account", value: id}, accounts) do
+    case Enum.find(accounts, &(&1.id == id)) do
       nil -> "(deleted)"
-      found -> name.(found)
+      account -> account.name
     end
   end
+
+  defp condition_value_text(%{type: "transaction_amount", value: value}, _accounts),
+    do: value |> Decimal.new() |> money()
+
+  defp condition_value_text(%{value: value}, _accounts), do: value
+
+  defp describe_action({"set_transaction_name", name}), do: "Rename to “#{name}”"
+  defp describe_action({"exclude_transaction", _}), do: "Exclude from reports"
+  defp describe_action({"set_investment_activity_label", label}), do: "Label as #{label}"
+
+  defp describe_action({"fill_similar_merchants", _}),
+    do: "Copy the merchant of nearly identical names"
+
+  defp describe_action({"bayes_categorize", _}),
+    do: "Guess the category from earlier transactions"
 
   def render(assigns) do
     ~H"""
@@ -268,174 +255,266 @@ defmodule SenseWeb.RulesLive do
           <button type="button" phx-click="new" class="button">New rule</button>
         </:actions>
       </.page_header>
-      <p class="mb-3 text-muted">
+      <p class="mb-5 text-muted">
         Rules run in this order. The first rule that matches a transaction decides. Your own edits are never changed.
       </p>
-      <.rule_form :if={@editing && @editing.id == nil} {assigns} />
+      <div class={[row_columns(), "pb-1 text-muted max-sm:hidden"]} aria-hidden="true">
+        <span></span>
+        <span>When</span>
+        <span>Then</span>
+        <span class="text-right">On</span>
+      </div>
       <ol>
-        <li :for={rule <- @rules}>
-          <.rule_form :if={@editing && @editing.id == rule.id} {assigns} />
-          <div
-            :if={@editing == nil or @editing.id != rule.id}
-            class={["flex items-baseline gap-3 py-1.5", not rule.active && "text-faint"]}
-          >
-            <span class="w-5 shrink-0 text-muted">{rule.position}</span>
-            <p class="min-w-0">
-              <span>{describe_conditions(rule, assigns)}</span>
-              <span class={rule.active && "text-muted"}> → {Enum.map_join(
-                rule.actions,
-                ", ",
-                &describe_action(&1, assigns)
-              )}</span>
-            </p>
-            <span class="ml-auto flex shrink-0 gap-3">
-              <button
-                type="button"
-                phx-click="toggle_active"
-                phx-value-id={rule.id}
-                class="button-link"
-              >
-                {if rule.active, do: "Turn off", else: "Turn on"}
-              </button>
-              <button
-                :if={not built_in?(rule)}
-                type="button"
-                phx-click="edit"
-                phx-value-id={rule.id}
-                class="button-link"
-              >Edit</button>
-            </span>
+        <li
+          :for={rule <- @rules}
+          class={[
+            row_columns(),
+            "relative min-h-10.5 py-1.5",
+            not built_in?(rule) && "hover:bg-raised"
+          ]}
+        >
+          <span class="text-muted max-sm:hidden">{rule.position}</span>
+          <div class={["min-w-0 wrap-anywhere", not rule.active && "opacity-50"]}>
+            <button
+              :if={not built_in?(rule)}
+              type="button"
+              phx-click="edit"
+              phx-value-id={rule.id}
+              class="cursor-pointer text-left after:absolute after:inset-0"
+            ><.conditions groups={rule.groups} accounts={@accounts} /></button>
+            <span :if={built_in?(rule)} class="text-muted">All transactions</span>
           </div>
+          <div class={["min-w-0 max-sm:col-start-1", not rule.active && "opacity-50"]}>
+            <.changes actions={rule.actions} categories={@categories} />
+          </div>
+          <input
+            type="checkbox"
+            id={"active-#{rule.id}"}
+            checked={rule.active}
+            phx-click="toggle_active"
+            phx-value-id={rule.id}
+            aria-label={"Rule #{rule.position} is on"}
+            class="relative z-1 justify-self-end max-sm:col-start-2 max-sm:row-start-1"
+          />
         </li>
       </ol>
+      <.rule_modal :if={@editing} {assigns} />
     </Layouts.app>
     """
   end
 
-  defp rule_form(assigns) do
+  defp row_columns do
+    "grid grid-cols-[minmax(0,1fr)_1.5rem] items-center gap-x-4 gap-y-1 sm:grid-cols-[1.5rem_minmax(0,3fr)_minmax(0,2fr)_1.5rem]"
+  end
+
+  attr :groups, :list, required: true
+  attr :accounts, :list, required: true
+
+  defp conditions(assigns) do
+    assigns =
+      assign(assigns,
+        type_labels: @type_labels,
+        operator_labels: @operator_labels,
+        has_several_groups: length(assigns.groups) > 1
+      )
+
     ~H"""
-    <form
-      id="rule-form"
-      phx-change="change"
-      phx-submit="save"
-      class="my-4 space-y-4"
-    >
-      <fieldset class="space-y-1.5">
-        <legend class="mb-1 text-muted">When all of these are true</legend>
-        <div :for={{group, group_index} <- Enum.with_index(@editing.groups)} class="space-y-1.5">
-          <div
-            :for={{condition, index} <- Enum.with_index(group)}
-            class="flex flex-wrap items-center gap-1.5"
-          >
-            <span class="w-6 text-muted">{if index > 0, do: "or"}</span>
-            <% field = "groups[#{group_index}][#{index}]" %>
-            <select name={field <> "[type]"} aria-label="Field" class="field">
-              <option
-                :for={type <- RuleConditions.types()}
-                value={type}
-                selected={type == condition.type}
-              >
-                {@type_labels[type]}
-              </option>
-            </select>
-            <select name={field <> "[operator]"} aria-label="Comparison" class="field">
-              <option
-                :for={operator <- RuleConditions.operators(condition.type)}
-                value={operator}
-                selected={operator == condition.operator}
-              >
-                {@operator_labels[operator]}
-              </option>
-            </select>
-            <.condition_value condition={condition} name={field <> "[value]"} accounts={@accounts} />
-            <button
-              type="button"
-              phx-click="add_alternative"
-              phx-value-group={group_index}
-              class="button-link"
-            >or…</button>
-            <button
-              type="button"
-              phx-click="remove_condition"
-              phx-value-group={group_index}
-              phx-value-index={index}
-              aria-label="Remove condition"
-              class="button-link"
-            >×</button>
-          </div>
-        </div>
-        <button type="button" phx-click="add_condition" class="button-link pl-7.5">Add condition</button>
-      </fieldset>
-      <fieldset class="flex flex-wrap items-end gap-3">
-        <legend class="mb-1 text-muted">Make these changes</legend>
-        <label class="w-52">
-          <span class="block text-muted">Category</span>
-          <.category_select
-            name="set_transaction_category"
-            empty_label="Don't change"
-            categories={@categories}
-            selected={@editing.actions["set_transaction_category"]}
-          />
-        </label>
-        <label>
-          <span class="block text-muted">Rename to</span>
-          <input
-            name="set_transaction_name"
-            value={@editing.actions["set_transaction_name"]}
-            placeholder="Don't change"
-            class="field w-52"
-          />
-        </label>
-        <label>
-          <span class="block text-muted">Investment activity</span>
-          <select name="set_investment_activity_label" class="field">
-            <option value="">Don't change</option>
-            <option
-              :for={label <- Rules.activity_labels()}
-              value={label}
-              selected={label == @editing.actions["set_investment_activity_label"]}
+    <span class="block text-muted first-letter:uppercase">
+      <span :for={{group, group_index} <- Enum.with_index(@groups)}>
+        {if group_index > 0, do: "and"} {if @has_several_groups and length(group) > 1, do: "either"}
+        <span :for={{condition, index} <- Enum.with_index(group)}>
+          {if index > 0, do: "or"}
+          {String.downcase(@type_labels[condition.type])} {@operator_labels[condition.operator]}
+          <span class={["text-text", condition.operator == "matches_regex" && "font-mono text-xs"]}>{condition_value_text(
+            condition,
+            @accounts
+          )}</span>
+        </span>
+      </span>
+    </span>
+    """
+  end
+
+  attr :actions, :map, required: true
+  attr :categories, :list, required: true
+
+  defp changes(assigns) do
+    {category_id, other_actions} = Map.pop(assigns.actions, "set_transaction_category")
+
+    assigns =
+      assign(assigns,
+        category_id: category_id,
+        category: Enum.find(assigns.categories, &(&1.id == category_id)),
+        other_actions: other_actions
+      )
+
+    ~H"""
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
+      <span :if={@category} class="inline-flex items-center gap-2.5">
+        <.category_icon name={@category.parent_name || @category.name} color={@category.color} />{@category.full_name}
+      </span>
+      <span :if={@category_id && !@category} class="text-negative">Deleted category</span>
+      <span :for={action <- @other_actions} class="text-muted">{describe_action(action)}</span>
+    </div>
+    """
+  end
+
+  defp rule_modal(assigns) do
+    assigns =
+      assign(assigns, has_one_condition: match?([[_]], assigns.editing.groups))
+
+    ~H"""
+    <.modal id="rule-modal" title={if @editing.id, do: "Edit rule", else: "New rule"} wide>
+      <:subtitle>
+        {case @match_count do
+          nil -> "Fill in the conditions to see what matches"
+          1 -> "Matches 1 transaction"
+          count -> "Matches #{count} transactions"
+        end}
+      </:subtitle>
+      <form id="rule-form" phx-change="change" phx-submit="save" class="space-y-5">
+        <fieldset class="min-w-0 space-y-2">
+          <legend class="mb-1 text-muted">When</legend>
+          <div :for={{group, group_index} <- Enum.with_index(@editing.groups)} class="space-y-2">
+            <div
+              :for={{condition, index} <- Enum.with_index(group)}
+              class="flex flex-wrap items-center gap-2"
             >
-              {label}
-            </option>
-          </select>
-        </label>
-        <label class="flex items-center gap-1.5 py-1">
-          <input
-            type="checkbox"
-            name="exclude_transaction"
-            value="true"
-            checked={Map.has_key?(@editing.actions, "exclude_transaction")}
-          /> Exclude from reports
-        </label>
-      </fieldset>
-      <div class="flex flex-wrap items-center gap-3">
-        <label class="flex items-center gap-1.5">
-          <span class="text-muted">Place in the list</span>
-          <input type="number" min="1" name="position" value={@editing.position} class="field w-16" />
-        </label>
-        <input
-          name="name"
-          value={@editing.name}
-          placeholder="Label (optional)"
-          aria-label="Label"
-          class="field w-44"
-        />
-        <span :if={@match_count} class="text-muted">Matches {@match_count} transactions</span>
+              <span
+                :if={not @has_one_condition}
+                class={[
+                  "w-7 text-muted",
+                  group_index + index == 0 && "max-sm:hidden",
+                  "max-sm:w-full"
+                ]}
+              >{cond do
+                index > 0 -> "or"
+                group_index > 0 -> "and"
+                true -> ""
+              end}</span>
+              <% field = "groups[#{group_index}][#{index}]" %>
+              <select name={field <> "[type]"} aria-label="Field" class="field w-28">
+                <option
+                  :for={type <- RuleConditions.types()}
+                  value={type}
+                  selected={type == condition.type}
+                >
+                  {@type_labels[type]}
+                </option>
+              </select>
+              <select name={field <> "[operator]"} aria-label="Comparison" class="field w-40">
+                <option
+                  :for={operator <- RuleConditions.operators(condition.type)}
+                  value={operator}
+                  selected={operator == condition.operator}
+                >
+                  {@operator_labels[operator]}
+                </option>
+              </select>
+              <.condition_value condition={condition} name={field <> "[value]"} accounts={@accounts} />
+              <button
+                type="button"
+                phx-click="add_alternative"
+                phx-value-group={group_index}
+                aria-label="Add an alternative to this condition"
+                class={["button-link", index < length(group) - 1 && "invisible"]}
+              >+ or</button>
+              <button
+                :if={not @has_one_condition}
+                type="button"
+                phx-click="remove_condition"
+                phx-value-group={group_index}
+                phx-value-index={index}
+                aria-label="Remove condition"
+                class="button-link px-1"
+              >×</button>
+            </div>
+          </div>
+          <button type="button" phx-click="add_condition" class="button-link">Add condition</button>
+        </fieldset>
+        <fieldset class="min-w-0 border-t border-line pt-3">
+          <legend class="float-left mb-1 w-full text-muted">Then</legend>
+          <div class="clear-both grid gap-3 sm:grid-cols-2">
+            <label>
+              <span class="text-muted">Set category to</span>
+              <.category_select
+                name="set_transaction_category"
+                empty_label="Don't change"
+                categories={@categories}
+                selected={@editing.actions["set_transaction_category"]}
+              />
+            </label>
+            <label>
+              <span class="text-muted">Rename to</span>
+              <input
+                name="set_transaction_name"
+                value={@editing.actions["set_transaction_name"]}
+                placeholder="Don't change"
+                class="field w-full"
+              />
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                name="exclude_transaction"
+                value="true"
+                checked={Map.has_key?(@editing.actions, "exclude_transaction")}
+              /> Exclude from reports
+            </label>
+          </div>
+        </fieldset>
+        <details
+          id="rule-more-options"
+          open={@editing.actions["set_investment_activity_label"] != nil}
+          phx-mounted={JS.ignore_attributes("open")}
+          class="border-t border-line pt-3"
+        >
+          <summary class="button-link">More options</summary>
+          <div class="mt-3 grid gap-3 sm:grid-cols-3">
+            <label>
+              <span class="text-muted">Investment activity</span>
+              <select name="set_investment_activity_label" class="field w-full">
+                <option value="">Don't change</option>
+                <option
+                  :for={label <- Rules.activity_labels()}
+                  value={label}
+                  selected={label == @editing.actions["set_investment_activity_label"]}
+                >
+                  {label}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span class="text-muted">Place in the list</span>
+              <input
+                type="number"
+                min="1"
+                name="position"
+                value={@editing.position}
+                class="field w-full"
+              />
+            </label>
+            <label>
+              <span class="text-muted">Label</span>
+              <input name="name" value={@editing.name} placeholder="Optional" class="field w-full" />
+            </label>
+          </div>
+        </details>
         <.error_message message={@error} />
-        <span class="ml-auto flex items-center gap-2">
+        <div class="flex items-center gap-2">
           <button
             :if={@editing.id}
             type="button"
             phx-click="delete"
             phx-value-id={@editing.id}
             data-confirm="Delete this rule?"
-            class="button-link text-negative"
+            class="button-link"
           >Delete</button>
-          <button type="button" phx-click="cancel" class="button">Cancel</button>
+          <button type="button" phx-click="close" class="button ml-auto">Cancel</button>
           <button class="button-primary">Save</button>
-        </span>
-      </div>
-    </form>
+        </div>
+      </form>
+    </.modal>
     """
   end
 
@@ -450,7 +529,7 @@ defmodule SenseWeb.RulesLive do
 
   defp condition_value(%{condition: %{type: "transaction_type"}} = assigns) do
     ~H"""
-    <select name={@name} aria-label="Value" class="field">
+    <select name={@name} aria-label="Value" class="field min-w-32 flex-1">
       <option
         :for={type <- ~w(expense income transfer)}
         value={type}
@@ -464,7 +543,7 @@ defmodule SenseWeb.RulesLive do
 
   defp condition_value(%{condition: %{type: "transaction_account"}} = assigns) do
     ~H"""
-    <select name={@name} aria-label="Value" class="field">
+    <select name={@name} aria-label="Value" class="field min-w-32 flex-1">
       <option :for={account <- @accounts} value={account.id} selected={account.id == @condition.value}>
         {account.name}
       </option>
@@ -479,7 +558,7 @@ defmodule SenseWeb.RulesLive do
       value={@condition.value}
       aria-label="Value"
       phx-debounce="300"
-      class="field w-56"
+      class="field min-w-32 flex-1"
     />
     """
   end

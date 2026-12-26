@@ -4,16 +4,16 @@ defmodule Sense.TransactionEditing do
   `edited_fields`, so that bank syncs and rules leave it alone.
   """
 
-  alias Sense.{AccountHistory, Accounts, Categories, Repo, Rules, Today}
+  alias Sense.{AccountHistory, Accounts, Categories, DerivedId, Repo, Rules, Today}
 
   @transfer_kinds ~w(funds_movement cc_payment investment_contribution)
 
   def get(user_id, transaction_id) do
     """
-    select t.id::text, t.account_id::text, a.name as account_name,
+    select t.id::text, t.account_id::text, a.name as account_name, a.type as account_type,
            t.name, t.date, t.amount, nullif(trim(t.notes), '') as notes, t.excluded, t.split_from_id::text,
            t.category_id::text, c.name as category_name, c.color as category_color,
-           t.merchant_name, t.kind,
+           t.merchant_name, t.kind, t.created_at, t.updated_at,
            t.external_id is not null as from_bank, t.pending,
            exists (select 1 from transactions part where part.split_from_id = t.id) as split
     from transactions t
@@ -66,8 +66,7 @@ defmodule Sense.TransactionEditing do
 
   defp id_for_request(_user_id, nil), do: Ecto.UUID.generate()
 
-  defp id_for_request(user_id, request_id),
-    do: :md5 |> :crypto.hash([user_id, request_id]) |> Ecto.UUID.load!()
+  defp id_for_request(user_id, request_id), do: DerivedId.from([user_id, request_id])
 
   defp insert(id, new) do
     optional = Map.take(new, [:category_id, :merchant_name, :notes])
@@ -242,6 +241,7 @@ defmodule Sense.TransactionEditing do
     end
   end
 
+  def parse_amount(number) when is_number(number), do: number |> to_string() |> parse_amount()
   def parse_amount(_), do: {:error, "Enter an amount."}
 
   defp parse(params, transaction) do

@@ -28,7 +28,10 @@ defmodule SenseWeb.ApiTest do
     [fruit] = insert_category(user.id, "Fruit", food.id)
 
     %{
-      conn: put_req_header(conn, "accept", "application/json"),
+      conn:
+        conn
+        |> put_req_header("accept", "application/json")
+        |> put_req_header("content-type", "application/json"),
       today: Today.date(user.id),
       card: card.id,
       food: food.id,
@@ -66,7 +69,6 @@ defmodule SenseWeb.ApiTest do
       currency: "USD",
       nature: "expense",
       category_id: fruit,
-      merchant_id: "Corner Market",
       external_id: "from the phone",
       source: "sure_mobile"
     }
@@ -84,8 +86,7 @@ defmodule SenseWeb.ApiTest do
              "amount" => "$1,200.50",
              "classification" => "expense",
              "account" => %{"id" => ^card},
-             "category" => %{"id" => ^fruit},
-             "merchant" => %{"id" => "Corner Market"}
+             "category" => %{"id" => ^fruit}
            } = created
 
     refund = %{new | name: "Refund", amount: "20", nature: "income", external_id: "second"}
@@ -108,6 +109,12 @@ defmodule SenseWeb.ApiTest do
              conn
              |> patch(path, %{transaction: %{name: "Big market", notes: "for the party"}})
              |> json_response(200)
+
+    # The Swift app sends every field, with the amount as a positive number.
+    edit = %{name: "Big market", amount: 1200.5, nature: "expense", date: today, notes: ""}
+
+    assert %{"signed_amount_cents" => -120_050, "notes" => nil, "category" => %{"id" => ^fruit}} =
+             conn |> patch(path, Jason.encode!(%{transaction: edit})) |> json_response(200)
 
     assert %{"message" => "Transaction is not split"} =
              conn |> get(path <> "/split") |> json_response(404)
@@ -144,8 +151,18 @@ defmodule SenseWeb.ApiTest do
 
     assert Enum.sort(links) == [
              {"Cash Flow", "Food"},
+             {"Deficit", "Cash Flow"},
              {"Food", "Fruit"}
            ]
+
+    # The Swift app refuses daily totals that go down, like after the refund.
+    month = Date.beginning_of_month(today)
+    summary = conn |> get("/api/v1/cash_flow?month=#{month}") |> json_response(200)
+    assert summary["spending"] == "1180.5"
+    assert summary["spending_comparison"]["current_total"] == "1180.5"
+    amounts = Enum.map(summary["spending_comparison"]["current"], &Decimal.new(&1["amount"]))
+    assert length(amounts) == today.day
+    assert amounts == Enum.sort(amounts, Decimal)
 
     assert conn |> delete(path <> "/split") |> response(204)
     assert conn |> delete(path) |> response(204)
