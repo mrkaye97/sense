@@ -62,9 +62,11 @@ defmodule Sense.Transactions do
     and ($3::text[] is null
          or c.id::text = any($3)
          or c.parent_id::text = any($3)
-         or ('uncategorized' = any($3) and c.id is null and t.kind not in ('funds_movement', 'cc_payment')))
+         or ('uncategorized' = any($3) and c.id is null and t.kind not in ('funds_movement', 'cc_payment')
+             and not #{Sense.Accounts.investment_transfer_sql()}))
     and ($4::text is null
-         or $4 = case when t.kind in ('funds_movement', 'cc_payment', 'investment_contribution') then 'transfer'
+         or $4 = case when t.kind in ('funds_movement', 'cc_payment', 'investment_contribution')
+                           or #{Sense.Accounts.investment_transfer_sql()} then 'transfer'
                       when t.amount < 0 then 'income'
                       else 'expense' end)
     and ($5::date is null or t.date >= $5)
@@ -120,6 +122,7 @@ defmodule Sense.Transactions do
     """
     not t.excluded
     and t.kind not in ('funds_movement', 'cc_payment', 'investment_contribution')
+    and not #{Sense.Accounts.investment_transfer_sql()}
     and (t.date <= $8 or $6::date is not null or $5::date > $8)
     and #{Sense.Accounts.not_retirement_or_health_account_sql()}
     """

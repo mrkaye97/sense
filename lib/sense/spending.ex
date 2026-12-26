@@ -18,7 +18,7 @@ defmodule Sense.Spending do
     and not t.excluded
     and a.status = 'active'
     and t.kind not in ('funds_movement', 'cc_payment', 'one_time', 'investment_contribution')
-    and coalesce(t.investment_activity_label not in ('Transfer', 'Sweep In', 'Sweep Out', 'Exchange'), true)
+    and not #{Sense.Accounts.investment_transfer_sql()}
     and #{Sense.Accounts.not_retirement_or_health_account_sql()}
   """
 

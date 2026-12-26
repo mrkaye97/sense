@@ -7,6 +7,11 @@ defmodule Sense.Accounts do
   a.created_at, a.updated_at
   """
 
+  @doc "Money moved inside or between investment accounts, which is neither income nor an expense."
+  def investment_transfer_sql do
+    "coalesce(t.investment_activity_label in ('Transfer', 'Sweep In', 'Sweep Out', 'Exchange'), false)"
+  end
+
   @doc "A SQL condition on the accounts alias `a`."
   def not_retirement_or_health_account_sql do
     """
