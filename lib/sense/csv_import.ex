@@ -1,0 +1,314 @@
+defmodule Sense.CsvImport do
+  @moduledoc "Reads transactions from a CSV file and adds them to one account."
+
+  alias Sense.{AccountHistory, Categories, Repo, Rules, Today, TransactionEditing}
+
+  @date_orders [
+    {"year-month-day", ~r/\A(?<y>\d{4})[-\/.]?(?<m>\d{1,2})[-\/.]?(?<d>\d{1,2})\z/},
+    {"month/day/year", ~r/\A(?<m>\d{1,2})[-\/.](?<d>\d{1,2})[-\/.](?<y>\d{4}|\d{2})\z/},
+    {"day/month/year", ~r/\A(?<d>\d{1,2})[-\/.](?<m>\d{1,2})[-\/.](?<y>\d{4}|\d{2})\z/}
+  ]
+
+  @column_names %{
+    date: ["date", "transaction date", "posted date", "posting date"],
+    amount: ["amount", "transaction amount"],
+    name: ["name", "description", "payee", "merchant"],
+    category: ["category"],
+    notes: ["notes", "note", "memo"]
+  }
+
+  def date_orders, do: Enum.map(@date_orders, &elem(&1, 0))
+
+  @doc "Splits a file into its header and rows. Each row is a map keyed by column name."
+  def read(text) do
+    text = text |> String.replace_prefix("\uFEFF", "") |> String.replace(~r/\r\n?/, "\n")
+    [first_line | _] = String.split(text, "\n", parts: 2)
+    separator = Enum.max_by([",", ";", "\t"], &(first_line |> String.split(&1) |> length()))
+
+    if String.valid?(text) do
+      case parser(separator).parse_string(text, skip_headers: false) do
+        [header | rows] when rows != [] ->
+          header = Enum.map(header, &String.trim/1)
+
+          {:ok,
+           %{
+             header: header,
+             rows: for(row <- rows, row != [""], do: header |> Enum.zip(row) |> Map.new())
+           }}
+
+        _ ->
+          {:error, "The file has no rows."}
+      end
+    else
+      {:error, "The file isn't saved as UTF-8 text."}
+    end
+  rescue
+    NimbleCSV.ParseError -> {:error, "The file isn't a valid CSV file."}
+  end
+
+  defp parser(","), do: Sense.CsvImport.CommaParser
+  defp parser(";"), do: Sense.CsvImport.SemicolonParser
+  defp parser("\t"), do: Sense.CsvImport.TabParser
+
+  @doc "A first guess at which column is which and how dates are written."
+  def guess_settings(%{header: header, rows: rows}) do
+    columns =
+      for {field, names} <- @column_names, into: %{} do
+        {field, Enum.find(header, &(String.downcase(&1) in names))}
+      end
+
+    dates = for row <- rows, date = row[columns.date], do: String.trim(date)
+
+    date_order =
+      Enum.max_by(date_orders(), fn order ->
+        Enum.count(dates, &match?({:ok, _}, parse_date(&1, order)))
+      end)
+
+    # Most accounts have more purchases than deposits.
+    {negative, positive} =
+      rows
+      |> Enum.map(&parse_amount(text(&1, columns.amount)))
+      |> Enum.filter(&match?({:ok, _}, &1))
+      |> Enum.split_with(fn {:ok, amount} -> Decimal.negative?(amount) end)
+
+    Map.merge(columns, %{
+      date_order: date_order,
+      money_in_is_positive: length(negative) >= length(positive)
+    })
+  end
+
+  @doc """
+  Turns rows into transactions. Returns `{transactions, errors}`, where each error
+  is `{row_number, message}`.
+  """
+  def parse(%{rows: rows}, settings) do
+    {transactions, errors} =
+      rows
+      |> Enum.with_index(1)
+      |> Enum.split_with(&match?({:ok, _}, parse_row(&1, settings)))
+
+    {Enum.map(transactions, fn row -> elem(parse_row(row, settings), 1) end),
+     Enum.map(errors, fn {_, number} = row -> {number, elem(parse_row(row, settings), 1)} end)}
+  end
+
+  defp parse_row({row, _number}, settings) do
+    with {:ok, date} <- parse_date(text(row, settings.date), settings.date_order),
+         {:ok, amount} <- parse_amount(text(row, settings.amount)) do
+      {:ok,
+       %{
+         date: date,
+         amount: if(settings.money_in_is_positive, do: Decimal.negate(amount), else: amount),
+         name: non_empty(text(row, settings.name)) || "Imported transaction",
+         category: non_empty(text(row, settings.category)),
+         notes: non_empty(text(row, settings.notes))
+       }}
+    end
+  end
+
+  defp text(_row, nil), do: ""
+  defp text(row, column), do: row |> Map.get(column, "") |> String.trim()
+
+  defp non_empty(""), do: nil
+  defp non_empty(text), do: text
+
+  # Accountants write negative amounts in parentheses.
+  defp parse_amount(text) do
+    with {:ok, amount} <-
+           text |> String.replace(~r/[()]/, "") |> TransactionEditing.parse_amount() do
+      {:ok, if(String.starts_with?(text, "("), do: Decimal.negate(amount), else: amount)}
+    end
+  end
+
+  defp parse_date(text, order) do
+    {_, pattern} = List.keyfind!(@date_orders, order, 0)
+
+    with %{"y" => year, "m" => month, "d" => day} <- Regex.named_captures(pattern, text),
+         year = if(String.length(year) == 2, do: "20" <> year, else: year),
+         {:ok, date} <-
+           Date.new(String.to_integer(year), String.to_integer(month), String.to_integer(day)) do
+      {:ok, date}
+    else
+      _ -> {:error, "“#{text}” isn't a date written as #{order}."}
+    end
+  end
+
+  def unknown_categories(transactions) do
+    known = MapSet.new(Categories.list(), &String.downcase(&1.name))
+
+    transactions
+    |> Enum.map(& &1.category)
+    |> Enum.reject(&(&1 == nil or String.downcase(&1) in known))
+    |> Enum.uniq_by(&String.downcase/1)
+  end
+
+  @doc """
+  Pairs each transaction with the id of one already in the account that has the
+  same date, amount and name, or nil. Two identical rows need two of them.
+  """
+  def match_existing(account_id, transactions) do
+    existing =
+      """
+      select id::text, date, amount, name
+      from transactions
+      where account_id = $1::text::uuid
+        and split_from_id is null
+        and external_id is null
+      order by created_at, id
+      """
+      |> Repo.rows!([account_id])
+      |> Enum.group_by(&identity/1, & &1.id)
+
+    {matched, _} =
+      Enum.map_reduce(transactions, existing, fn transaction, existing ->
+        case Map.get(existing, identity(transaction), []) do
+          [] -> {{transaction, nil}, existing}
+          [id | others] -> {{transaction, id}, Map.put(existing, identity(transaction), others)}
+        end
+      end)
+
+    matched
+  end
+
+  defp identity(transaction) do
+    {transaction.date, transaction.amount |> Decimal.normalize() |> Decimal.to_string(),
+     transaction.name}
+  end
+
+  @doc """
+  Adds the new transactions, and copies the category and notes to the ones that
+  already exist. Then runs the rules on the new ones. Returns the import's id.
+  """
+  def import(account_id, transactions) do
+    Repo.transact(
+      fn ->
+        create_categories(unknown_categories(transactions))
+        category_ids = Map.new(Categories.list(), &{String.downcase(&1.name), &1.id})
+
+        {existing, new} =
+          account_id
+          |> match_existing(transactions)
+          |> Enum.map(fn {transaction, id} ->
+            category_id =
+              transaction.category && category_ids[String.downcase(transaction.category)]
+
+            Map.merge(transaction, %{id: id, category_id: category_id})
+          end)
+          |> Enum.split_with(& &1.id)
+
+        import_id = insert_import(account_id)
+        transaction_ids = insert_transactions(account_id, import_id, new)
+        update_existing(existing)
+
+        if transaction_ids != [], do: Rules.run(transaction_ids)
+        first_date = transactions |> Enum.map(& &1.date) |> Enum.min(Date)
+        AccountHistory.changed_on(account_id, first_date)
+        AccountHistory.bring_up_to_date(account_id, Today.date())
+        {:ok, import_id}
+      end,
+      timeout: :timer.minutes(2)
+    )
+  end
+
+  def list_imports do
+    Repo.rows!("""
+    select i.id::text, i.created_at, a.name as account_name, count(*) as transaction_count
+    from imports i
+    join accounts a on a.id = i.account_id
+    join transactions t on t.import_id = i.id and t.split_from_id is null
+    group by i.id, a.id
+    order by i.created_at desc
+    """)
+  end
+
+  @doc "Deletes the transactions that an import added, and the import."
+  def undo(import_id) do
+    Repo.transact(
+      fn ->
+        transactions =
+          Repo.rows!(
+            "select id::text, account_id::text, date from transactions where import_id = $1::text::uuid and split_from_id is null",
+            [import_id]
+          )
+
+        transactions |> Enum.map(& &1.id) |> TransactionEditing.delete_with_split_parts()
+
+        Repo.query!("delete from imports where id = $1::text::uuid", [import_id])
+
+        Enum.each(transactions, &AccountHistory.changed_on(&1.account_id, &1.date))
+        AccountHistory.bring_all_up_to_date(Today.date())
+
+        {:ok, nil}
+      end,
+      timeout: :timer.minutes(2)
+    )
+  end
+
+  defp create_categories(names) do
+    for name <- names, do: {:ok, _} = Categories.create(%{"name" => name, "color" => "#737373"})
+  end
+
+  defp insert_import(account_id) do
+    [%{id: id}] =
+      Repo.rows!(
+        """
+        insert into imports (account_id, created_at, updated_at)
+        values ($1::text::uuid, now(), now())
+        returning id::text
+        """,
+        [account_id]
+      )
+
+    id
+  end
+
+  defp insert_transactions(account_id, import_id, transactions) do
+    """
+    insert into transactions (
+      account_id, import_id, date, amount, name, notes, category_id,
+      created_at, updated_at
+    )
+    select $1::text::uuid, $2::text::uuid, date, amount, name, notes, category_id, now(), now()
+    from unnest($3::date[], $4::numeric[], $5::text[], $6::text[], $7::text[]::uuid[])
+      as row (date, amount, name, notes, category_id)
+    returning id::text
+    """
+    |> Repo.rows!([
+      account_id,
+      import_id,
+      Enum.map(transactions, & &1.date),
+      Enum.map(transactions, & &1.amount),
+      Enum.map(transactions, & &1.name),
+      Enum.map(transactions, & &1.notes),
+      Enum.map(transactions, & &1.category_id)
+    ])
+    |> Enum.map(& &1.id)
+  end
+
+  defp update_existing(transactions) do
+    Repo.query!(
+      """
+      update transactions t
+      set notes = coalesce(new.notes, t.notes),
+          category_id = coalesce(new.category_id, t.category_id),
+          edited_fields = array(
+            select unnest(t.edited_fields)
+            union select 'notes' where new.notes is not null
+            union select 'category_id' where new.category_id is not null
+            order by 1
+          ),
+          updated_at = now()
+      from unnest($1::text[]::uuid[], $2::text[], $3::text[]::uuid[]) as new (id, notes, category_id)
+      where t.id = new.id
+      """,
+      [
+        Enum.map(transactions, & &1.id),
+        Enum.map(transactions, & &1.notes),
+        Enum.map(transactions, & &1.category_id)
+      ]
+    )
+  end
+end
+
+NimbleCSV.define(Sense.CsvImport.CommaParser, separator: ",")
+NimbleCSV.define(Sense.CsvImport.SemicolonParser, separator: ";")
+NimbleCSV.define(Sense.CsvImport.TabParser, separator: "\t")

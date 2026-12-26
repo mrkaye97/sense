@@ -1,0 +1,49 @@
+@import "tailwindcss" source(none);
+@source "../js";
+@source "../../lib/sense_web";
+
+@theme {
+  --color-surface: #14282c;
+  --color-text: #e4e8e1;
+  --color-muted: #93a5a3;
+  --color-faint: #6d8583;
+  --color-line: #2c4247;
+  --color-highlight: #2b4336;
+  --color-accent: #98b86e;
+  --color-positive: #98b86e;
+  --color-negative: #e8907a;
+  --color-income: #6b8760;
+  --color-expenses: #5c7679;
+  --color-investments: #7fa9ad;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    accent-color: var(--color-accent);
+  }
+
+  body {
+    @apply bg-surface text-sm leading-5 text-text tabular-nums;
+  }
+}
+
+@utility field {
+  @apply rounded-md border border-line bg-line px-2 py-1 focus:border-accent focus:outline-none;
+}
+
+@utility button {
+  @apply cursor-pointer rounded-md border border-line bg-line px-2.5 py-1 hover:border-faint disabled:cursor-default disabled:text-muted;
+}
+
+@utility button-primary {
+  @apply cursor-pointer rounded-md border border-highlight bg-highlight px-2.5 py-1 font-medium hover:border-accent;
+}
+
+@utility accent-link {
+  @apply cursor-pointer font-medium text-accent hover:underline;
+}
+
+@utility button-link {
+  @apply cursor-pointer text-muted hover:text-text;
+}
