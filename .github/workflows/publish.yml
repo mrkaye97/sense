@@ -5,12 +5,18 @@ on:
   push:
     branches:
       - main
+    paths-ignore: ["**.md", "LICENSE"]
 
 permissions:
   contents: read
 
+# A newer push cancels an older run, so `latest` always comes from the newest commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
-  IMAGE: ghcr.io/${{ github.repository }}
+  IMAGE: mrkaye97/sense
 
 jobs:
   ci:
@@ -20,9 +26,6 @@ jobs:
     needs: ci
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -32,16 +35,15 @@ jobs:
 
       - uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: docker/build-push-action@bcafcacb16a39f128d818304e6c9c0c18556b85f # v7.1.0
         with:
           context: .
           platforms: linux/arm64
-          cache-from: type=registry,ref=${{ env.IMAGE }}:cache-arm64
-          cache-to: type=registry,ref=${{ env.IMAGE }}:cache-arm64,mode=max
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
           provenance: false
           push: true
           tags: |

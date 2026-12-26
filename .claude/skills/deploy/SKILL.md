@@ -1,52 +1,32 @@
 ---
 name: deploy
-description: Build the Sense image, push it to Docker Hub and deploy it to the Raspberry Pi. Use when asked to deploy, ship or release this app, or to roll a deploy back.
+description: Deploy Sense to the Raspberry Pi, check a deploy, or roll one back. Use when asked to deploy, ship or release this app.
 ---
 
 # Deploy Sense
 
-The Pi pulls its own deploys. Every minute it checks `main` of the private `me` repo
-(`../me`) and applies new commits. The image is pinned by tag and digest in
-`../me/pi/compose.yaml`, so **pushing an image deploys nothing; pushing the commit to
-`me` does**. Every commit to `me` must be signed, or the Pi refuses it.
+**Pushing to `main` deploys.** `.github/workflows/publish.yml` runs the tests, builds the
+arm64 image and pushes it to Docker Hub as `mrkaye97/sense:latest` and `sha-<commit>`.
+Every minute the Pi compares `latest` with what it's running, and pulls it if it changed
+(`../me/pi/crons/scripts/pull_deploy.sh`). Pushes that only touch Markdown don't deploy.
 
-Being asked to deploy covers pushing the image and that one commit to `me`. It
-doesn't cover committing or pushing in this repo.
+On the Pi, the service, database and secrets are still named `sure`.
 
-## 1. Check what's going out
+## 1. Before pushing
 
-- Deploy `origin/main`. If there are uncommitted or unpushed changes, say so and ask.
-- Find the live version: `grep -A1 sure-web: ../me/pi/compose.yaml`. The next tag is
-  one higher (`elixir-9` → `elixir-10`). Never reuse a tag.
-- Look for new files in `priv/repo/migrations` since the last deploy. If there are
-  any, also follow "With migrations" below.
+- Look for new files in `priv/repo/migrations` since the last deploy. If there are any,
+  follow "With migrations" below first.
 - Syncs run at 00:00, 06:00, 12:00 and 18:00 UTC, with a follow-up 5 minutes later.
-  Don't deploy during one.
+  Don't let a deploy land during one.
+- Being asked to deploy doesn't cover committing. Ask before committing anything.
 
-## 2. Test and build
+## 2. Check
 
-Build from a clean export, so nothing uncommitted gets in. The Pi is arm64.
-
-```sh
-mix format --check-formatted && mix test
-
-DIR=$(mktemp -d) && git archive origin/main | tar -x -C "$DIR"
-docker build --platform linux/arm64 -t mrkaye97/sense:elixir-N "$DIR"
-docker push mrkaye97/sense:elixir-N    # prints the digest
-```
-
-## 3. Deploy
-
-In `../me`: pull, set the `sure-web` image to `mrkaye97/sense:elixir-N@sha256:<digest>`,
-check that the diff is that one line, then commit as `sure: elixir-N, <what changed>`
-and push.
-
-## 4. Check
-
-It takes one to two minutes. On the Pi, in `~/me/pi`:
+Follow the build with `gh run watch`. The Pi picks the image up within a minute or two
+of it finishing. On the Pi, in `~/me/pi`:
 
 ```sh
-sudo docker compose ps sure-web                  # the new tag, and (healthy)
+sudo docker compose ps sure-web                  # just created, and (healthy)
 sudo docker compose logs --since 5m sure-web     # no [error]
 tail /srv/pi/status/deploy/deploy.log            # says why, if nothing happened
 ```
@@ -57,12 +37,20 @@ Then check that the public `/sign-in` page returns 200. The domain is `APP_DOMAI
 ## With migrations
 
 The container runs migrations when it starts, before the app. They only go up, so the
-way back is a backup.
+way back is a backup. Do this **before pushing to `main`**.
 
-1. **Rehearse on the Pi, on a copy of the live database.** Create `sure_rehearsal`
-   owned by `sure`, and fill it with
-   `pg_dump -U postgres -Fc sure | pg_restore -U postgres -d sure_rehearsal`. Put the new
-   image in an override file, then run only the migration:
+1. **Rehearse on the Pi, on a copy of the live database.** Build the commit from a clean
+   export and push it under a tag the Pi doesn't watch:
+
+   ```sh
+   DIR=$(mktemp -d) && git archive HEAD | tar -x -C "$DIR"
+   docker build --platform linux/arm64 -t mrkaye97/sense:rehearsal "$DIR"
+   docker push mrkaye97/sense:rehearsal
+   ```
+
+   Create `sure_rehearsal` owned by `sure`, and fill it with
+   `pg_dump -U postgres -Fc sure | pg_restore -U postgres -d sure_rehearsal`. Put the
+   rehearsal image in an override file, then run only the migration:
 
    ```sh
    sudo docker compose -f compose.yaml -f new.yaml run --rm --no-deps -T \
@@ -71,12 +59,11 @@ way back is a backup.
 
    Compare counts and totals before and after. Don't start the app itself on the copy:
    it would sync with Plaid and move the banks' positions.
-2. **Stop the app and back up**, right before pushing to `me`:
+2. **Back up**, right before pushing:
 
    ```sh
-   sudo docker compose stop sure-web
    umask 077
-   sudo docker compose exec -T postgres pg_dump -U postgres -Fc sure > ~/sure-before-elixir-N.dump
+   sudo docker compose exec -T postgres pg_dump -U postgres -Fc sure > ~/sure-before-<commit>.dump
    ```
 
    Copy it to `~/sure-backups` on the Mac and compare checksums before going on.
@@ -85,11 +72,13 @@ way back is a backup.
 
 ## Roll back
 
-- **Without migrations:** put the previous image line back in `../me/pi/compose.yaml`,
-  commit and push.
-- **With migrations:** the old app can't read the new schema. Stop `sure-web`, restore the
-  backup, then put the previous image back. Restoring loses everything since the backup,
-  so ask first.
+- **Without migrations:** revert the commit on `main` and push. To skip the build, set the
+  `sure-web` image in `../me/pi/compose.yaml` to `mrkaye97/sense:sha-<commit>`, then commit
+  (signed, or the Pi refuses it) and push. Later pushes to Sense don't deploy until it's
+  back on `latest`.
+- **With migrations:** the old app can't read the new schema. Pin the previous image as
+  above, with `sure-web` stopped and the backup restored first. Restoring loses everything
+  since the backup, so ask first.
 
 ## Watch out for
 
