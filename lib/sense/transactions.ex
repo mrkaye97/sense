@@ -52,8 +52,8 @@ defmodule Sense.Transactions do
   from transactions t
   join accounts a on a.id = t.account_id
   left join categories c on c.id = t.category_id
-  where a.user_id = $7::text::uuid
-    and a.status = 'active'
+  where t.user_id = $7
+    and a.disabled_at is null
     and not exists (select 1 from transactions part where part.split_from_id = t.id)
     and ($1::text is null
          or position(lower($1) in lower(t.name)) > 0
@@ -62,13 +62,9 @@ defmodule Sense.Transactions do
     and ($3::text[] is null
          or c.id::text = any($3)
          or c.parent_id::text = any($3)
-         or ('uncategorized' = any($3) and c.id is null and t.kind not in ('funds_movement', 'cc_payment')
-             and not #{Sense.Accounts.investment_transfer_sql()}))
-    and ($4::text is null
-         or $4 = case when t.kind in ('funds_movement', 'cc_payment', 'investment_contribution')
-                           or #{Sense.Accounts.investment_transfer_sql()} then 'transfer'
-                      when t.amount < 0 then 'income'
-                      else 'expense' end)
+         or ('uncategorized' = any($3) and c.id is null
+             and (t.flow <> 'transfer' or t.kind = 'investment_contribution')))
+    and ($4::text is null or t.flow::text = $4)
     and ($5::date is null or t.date >= $5)
     and ($6::date is null or t.date <= $6)
   """
@@ -76,9 +72,9 @@ defmodule Sense.Transactions do
   def list(user_id, %Filters{} = filters, limit, offset) do
     Repo.rows!(
       """
-      select t.id::text, t.date, t.name, t.amount, t.excluded, 'Transaction' as type,
-             a.id::text as account_id, a.name as account_name, a.type as account_type,
-             t.category_id::text, c.name as category_name, c.color as category_color,
+      select t.id, t.date, t.name, t.amount, t.excluded, 'Transaction' as type,
+             a.id as account_id, a.name as account_name, a.type as account_type,
+             t.category_id, c.name as category_name, c.color as category_color,
              t.merchant_name, nullif(trim(t.notes), '') as notes, t.kind, t.pending, t.created_at, t.updated_at
       #{@matching_transactions}
       order by #{order_sql(filters.sort)}
@@ -121,8 +117,7 @@ defmodule Sense.Transactions do
   defp counted_in_totals do
     """
     not t.excluded
-    and t.kind not in ('funds_movement', 'cc_payment', 'investment_contribution')
-    and not #{Sense.Accounts.investment_transfer_sql()}
+    and t.flow <> 'transfer'
     and (t.date <= $8 or $6::date is not null or $5::date > $8)
     and #{Sense.Accounts.not_retirement_or_health_account_sql()}
     """
@@ -130,12 +125,11 @@ defmodule Sense.Transactions do
 
   def list_merchant_names(user_id) do
     """
-    select t.merchant_name as name
-    from transactions t
-    join accounts a on a.id = t.account_id
-    where a.user_id = $1::text::uuid and t.merchant_name is not null
-    group by t.merchant_name
-    order by lower(t.merchant_name)
+    select merchant_name as name
+    from transactions
+    where user_id = $1 and merchant_name is not null
+    group by merchant_name
+    order by lower(merchant_name)
     """
     |> Repo.rows!([user_id])
     |> Enum.map(& &1.name)

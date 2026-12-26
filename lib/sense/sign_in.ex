@@ -6,7 +6,7 @@ defmodule Sense.SignIn do
     email = email |> String.trim() |> String.downcase()
 
     case Repo.rows!(
-           "select id::text, email, password_digest from users where lower(email) = $1",
+           "select id, email, password_digest from users where email = $1",
            [email]
          ) do
       [user] ->
@@ -21,12 +21,12 @@ defmodule Sense.SignIn do
   end
 
   def user(id) do
-    "select id::text, email, password_digest, timezone, created_at, updated_at from users where id::text = $1"
+    "select id, email, password_digest, timezone, created_at, updated_at from users where id = $1"
     |> Repo.rows!([id])
     |> List.first()
   end
 
   def list_user_ids do
-    for user <- Repo.rows!("select id::text from users order by created_at"), do: user.id
+    for user <- Repo.rows!("select id from users order by created_at"), do: user.id
   end
 end

@@ -8,13 +8,13 @@ defmodule Sense.Transfers do
   @doc "The other side of the transfer this transaction belongs to, or nil."
   def other_side(transaction_id) do
     """
-    select tr.id::text as transfer_id, t.id::text as transaction_id, t.name, t.date, a.name as account_name
+    select tr.id as transfer_id, t.id as transaction_id, t.name, t.date, a.name as account_name
     from transfers tr
     join transactions t
-      on t.id = case when tr.inflow_transaction_id::text = $1
+      on t.id = case when tr.inflow_transaction_id = $1
                                then tr.outflow_transaction_id else tr.inflow_transaction_id end
     join accounts a on a.id = t.account_id
-    where $1 in (tr.inflow_transaction_id::text, tr.outflow_transaction_id::text)
+    where $1 in (tr.inflow_transaction_id, tr.outflow_transaction_id)
     """
     |> Repo.rows!([transaction_id])
     |> List.first()
@@ -24,7 +24,7 @@ defmodule Sense.Transfers do
   def possible_other_sides(transaction_id) do
     Repo.rows!(
       """
-      select other.id::text as transaction_id, other.name, other.date, a.name as account_name
+      select other.id as transaction_id, other.name, other.date, a.name as account_name
       from transactions t
       join transactions other
         on other.amount = -t.amount
@@ -32,8 +32,8 @@ defmodule Sense.Transfers do
        and other.date between t.date - $2::int and t.date + $2::int
        and not other.excluded
       join accounts own on own.id = t.account_id
-      join accounts a on a.id = other.account_id and a.user_id = own.user_id and a.status = 'active'
-      where t.id::text = $1
+      join accounts a on a.id = other.account_id and a.user_id = own.user_id and a.disabled_at is null
+      where t.id = $1
         and t.amount <> 0
         and not t.excluded
         and not exists (
@@ -55,18 +55,18 @@ defmodule Sense.Transfers do
   def link_matching do
     Repo.transact(fn ->
       """
-      select outflow.id::text as outflow_id, inflow.id::text as inflow_id
+      select outflow.id as outflow_id, inflow.id as inflow_id
       from transactions inflow
       join transactions outflow
         on outflow.amount = -inflow.amount
        and outflow.account_id <> inflow.account_id
        and outflow.date between inflow.date - $1::int and inflow.date + $1::int
        and not outflow.excluded
-      join accounts to_account on to_account.id = inflow.account_id and to_account.status = 'active'
+      join accounts to_account on to_account.id = inflow.account_id and to_account.disabled_at is null
       join accounts from_account
         on from_account.id = outflow.account_id
        and from_account.user_id = to_account.user_id
-       and from_account.status = 'active'
+       and from_account.disabled_at is null
       where inflow.amount < 0
         and not inflow.excluded
         and from_account.type <> 'CreditCard'
@@ -113,24 +113,21 @@ defmodule Sense.Transfers do
     end)
   end
 
-  @doc "Makes both sides ordinary transactions, and records that they aren't a match."
+  @doc """
+  Records that the two sides aren't a match. A trigger makes both of them ordinary
+  transactions. It also does that when a bank changes the amount of one side.
+  """
   def unlink(transfer_id) do
     Repo.transact(fn ->
       Repo.query!(
         """
         with removed as (
-          delete from transfers where id = $1::text::uuid
+          delete from transfers where id = $1
           returning inflow_transaction_id, outflow_transaction_id
-        ),
-        rejected as (
-          insert into rejected_transfers (inflow_transaction_id, outflow_transaction_id, created_at, updated_at)
-          select inflow_transaction_id, outflow_transaction_id, now(), now() from removed
-          on conflict do nothing
         )
-        update transactions t
-        set kind = 'standard', edited_fields = array_remove(t.edited_fields, 'kind'), updated_at = now()
-        from removed
-        where t.id in (removed.inflow_transaction_id, removed.outflow_transaction_id)
+        insert into rejected_transfers (inflow_transaction_id, outflow_transaction_id)
+        select inflow_transaction_id, outflow_transaction_id from removed
+        on conflict do nothing
         """,
         [transfer_id]
       )
@@ -143,7 +140,7 @@ defmodule Sense.Transfers do
     Repo.query!(
       """
       with sides as (
-        select outflow.id as outflow_id, inflow.id as inflow_id, from_account.user_id,
+        select outflow.id as outflow_id, inflow.id as inflow_id, outflow.user_id,
                case
                  when to_account.type = 'CreditCard' then 'cc_payment'::transaction_kind
                  when to_account.type = 'Investment' and from_account.type <> 'Investment'
@@ -151,14 +148,14 @@ defmodule Sense.Transfers do
                  else 'funds_movement'
                end as outflow_kind
         from transactions outflow
-        join transactions inflow on inflow.id = any($1::text[]::uuid[]) and inflow.amount < 0
+        join transactions inflow on inflow.id = any($1) and inflow.amount < 0
         join accounts from_account on from_account.id = outflow.account_id
         join accounts to_account on to_account.id = inflow.account_id
-        where outflow.id = any($1::text[]::uuid[]) and outflow.amount > 0
+        where outflow.id = any($1) and outflow.amount > 0
       ),
       transfer as (
-        insert into transfers (inflow_transaction_id, outflow_transaction_id, created_at, updated_at)
-        select inflow_id, outflow_id, now(), now() from sides
+        insert into transfers (inflow_transaction_id, outflow_transaction_id)
+        select inflow_id, outflow_id from sides
       )
       update transactions t
       set kind = case when t.id = sides.inflow_id then 'funds_movement' else sides.outflow_kind end,

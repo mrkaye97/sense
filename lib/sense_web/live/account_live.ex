@@ -109,10 +109,10 @@ defmodule SenseWeb.AccountLive do
                 <span>{holding.ticker}</span>
                 <span class="ml-1 text-muted">{holding.name}</span>
               </td>
-              <td class="hidden py-1.5 text-right sm:table-cell">{quantity(holding.qty)}</td>
+              <td class="hidden py-1.5 text-right sm:table-cell">{quantity(holding.quantity)}</td>
               <td class="hidden py-1.5 text-right sm:table-cell">{money(holding.price)}</td>
               <td class="hidden py-1.5 text-right sm:table-cell">
-                {if holding.cost_basis, do: money(holding.cost_basis), else: "–"}
+                {if holding.average_cost, do: money(holding.average_cost), else: "–"}
               </td>
               <td class="py-1.5 text-right">{money(holding.amount)}</td>
             </tr>

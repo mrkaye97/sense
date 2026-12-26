@@ -5,7 +5,7 @@ defmodule Sense.MarketPrices do
   the last known price for the others.
   """
 
-  alias Sense.{AccountHistory, Repo}
+  alias Sense.Repo
 
   require Logger
 
@@ -51,13 +51,11 @@ defmodule Sense.MarketPrices do
                  (select min(date) from trades where account_id = h.account_id),
                  (select min(date) from valuations where account_id = h.account_id)
                ),
-               case when bool_or(h.date = latest.date and h.qty <> 0) then $1 else max(h.date) end
-        from holdings h
+               case when bool_or(h.date = latest.date and h.quantity <> 0) then $1 else max(h.date) end
+        from bank_holdings h
         join (
-          select account_id, max(date) as date from holdings
-          where reported_by_bank group by account_id
+          select account_id, max(date) as date from bank_holdings group by account_id
         ) latest on latest.account_id = h.account_id
-        where h.reported_by_bank
         group by h.account_id, h.security_id
       ),
       needed as (
@@ -79,7 +77,7 @@ defmodule Sense.MarketPrices do
           select (now() at time zone 'America/New_York' - time '#{@closing_prices_are_out}')::date as date
         ) last_day
       )
-      select s.id::text, s.ticker, n.needed_from,
+      select s.id, s.ticker, n.needed_from,
              case
                when k.last_quote_date is null
                  or k.first_date > n.needed_from + $2::int and s.first_provider_price_on is null
@@ -90,7 +88,7 @@ defmodule Sense.MarketPrices do
       join securities s on s.id = n.security_id
       cross join clock
       left join known k on k.security_id = s.id
-      where (not s.offline or s.failed_fetch_at is null or s.failed_fetch_at < now() - $3::int * interval '1 day')
+      where (s.failed_fetch_at is null or s.failed_fetch_at < now() - $3::int * interval '1 day')
         and (n.needed_until = $1 or k.last_quote_date is null)
         and (
           s.prices_fetched_at is null
@@ -178,7 +176,7 @@ defmodule Sense.MarketPrices do
 
   defp new_splits?(security_id, splits) do
     known =
-      Repo.rows!("select ex_date from security_splits where security_id = $1::text::uuid", [
+      Repo.rows!("select ex_date from security_splits where security_id = $1", [
         security_id
       ])
 
@@ -190,61 +188,43 @@ defmodule Sense.MarketPrices do
 
     Repo.transact(fn ->
       if replace_all do
-        Repo.query!("delete from security_prices where security_id = $1::text::uuid", [
+        Repo.query!("delete from security_prices where security_id = $1", [
           security.id
         ])
       end
 
-      changed_prices =
-        Repo.rows!(
+      Repo.query!(
+        """
+        insert into security_prices (security_id, date, price)
+        select $1, date, price
+        from unnest($2::date[], $3::numeric[]) as row (date, price)
+        on conflict (security_id, date) do update
+        set price = excluded.price
+        where security_prices.price <> excluded.price
+        """,
+        [security.id, dates, prices]
+      )
+
+      for split <- quotes.splits do
+        Repo.query!(
           """
-          insert into security_prices (security_id, date, price, created_at, updated_at)
-          select $1::text::uuid, date, price, now(), now()
-          from unnest($2::date[], $3::numeric[]) as row (date, price)
-          on conflict (security_id, date) do update
-          set price = excluded.price, updated_at = now()
-          where security_prices.price <> excluded.price
-          returning date
+          insert into security_splits (security_id, ex_date, numerator, denominator)
+          values ($1, $2, $3, $4)
+          on conflict (security_id, ex_date) do nothing
           """,
-          [security.id, dates, prices]
+          [security.id, split.date, split.numerator, split.denominator]
         )
-
-      new_splits =
-        for split <- quotes.splits do
-          Repo.query!(
-            """
-            insert into security_splits (
-              security_id, ex_date, numerator, denominator, created_at, updated_at
-            )
-            values ($1::text::uuid, $2, $3, $4, now(), now())
-            on conflict (security_id, ex_date) do nothing
-            """,
-            [security.id, split.date, split.numerator, split.denominator]
-          ).num_rows
-        end
-
-      cond do
-        replace_all or Enum.sum(new_splits) > 0 ->
-          mark_accounts_as_changed(security.id, security.needed_from)
-
-        changed_prices != [] ->
-          first_date = changed_prices |> Enum.map(& &1.date) |> Enum.min(Date)
-          mark_accounts_as_changed(security.id, first_date)
-
-        true ->
-          :ok
       end
 
       # Remembers that there is nothing before this date, so it isn't asked for again.
       Repo.query!(
         """
         update securities
-        set offline = false, failed_fetch_at = null,
+        set failed_fetch_at = null,
             name = coalesce(name, $2),
             prices_fetched_at = now(),
-            first_provider_price_on = case when $3 then $4 else first_provider_price_on end,
-            updated_at = now()
-        where id = $1::text::uuid
+            first_provider_price_on = case when $3 then $4 else first_provider_price_on end
+        where id = $1
         """,
         [
           security.id,
@@ -258,23 +238,9 @@ defmodule Sense.MarketPrices do
     end)
   end
 
-  defp mark_accounts_as_changed(security_id, date) do
-    for %{id: account_id} <-
-          Repo.rows!(
-            """
-            select account_id::text as id from holdings where security_id = $1::text::uuid
-            union
-            select account_id::text from trades where security_id = $1::text::uuid
-            """,
-            [security_id]
-          ) do
-      AccountHistory.changed_on(account_id, date)
-    end
-  end
-
   defp mark_unknown(security_id) do
     Repo.query!(
-      "update securities set offline = true, failed_fetch_at = now(), updated_at = now() where id = $1::text::uuid",
+      "update securities set failed_fetch_at = now() where id = $1",
       [security_id]
     )
   end

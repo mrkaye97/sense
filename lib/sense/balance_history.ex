@@ -20,8 +20,8 @@ defmodule Sense.BalanceHistory do
              )), 0) as value
       from generate_series($2::date::timestamp, $1::date::timestamp, make_interval(days => -$3::int)) as day
       left join accounts a
-        on a.user_id = $4::text::uuid
-       and (a.status = 'active' or day < coalesce(a.disabled_at, a.updated_at)::date)
+        on a.user_id = $4
+       and (a.disabled_at is null or day < a.disabled_at::date)
       group by day
       order by day
       """,
@@ -43,7 +43,7 @@ defmodule Sense.BalanceHistory do
              ), 0) as value
       from accounts a
       cross join generate_series($2::date::timestamp, $1::date::timestamp, make_interval(days => -$3::int)) as day
-      where a.id::text = $4
+      where a.id = $4
       order by day
       """,
       [from, to, days_between_points(from, to), account_id]
@@ -58,7 +58,7 @@ defmodule Sense.BalanceHistory do
         select min(b.date) as date
         from balances b
         join accounts a on a.id = b.account_id
-        where a.user_id = $1::text::uuid
+        where a.user_id = $1
         """,
         [user_id]
       )

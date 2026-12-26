@@ -5,7 +5,7 @@ defmodule Sense.BankTransactions do
   hand or from a file. Then that one is updated instead of adding another.
   """
 
-  alias Sense.{AccountHistory, AutomaticFieldChanges, PlaidCategories, Repo, TransactionEditing}
+  alias Sense.{AutomaticFieldChanges, PlaidCategories, Repo, TransactionEditing}
 
   @days_until_posted 8
   @days_around_scheduled 7
@@ -16,7 +16,7 @@ defmodule Sense.BankTransactions do
   def store(account, %{changed: changed, removed: removed}) do
     categories =
       Repo.rows!(
-        "select id::text, name from categories where user_id = $1::text::uuid order by name",
+        "select id, name from categories where user_id = $1 order by name",
         [account.user_id]
       )
 
@@ -48,7 +48,7 @@ defmodule Sense.BankTransactions do
     case find_existing(account.id, incoming) do
       {:same_id, existing} ->
         if protected?(existing),
-          do: refresh_protected(account, existing, incoming),
+          do: refresh_protected(existing, incoming),
           else: update(account, existing, incoming)
 
       {:entered_by_hand, existing} ->
@@ -151,10 +151,10 @@ defmodule Sense.BankTransactions do
   defp matching(condition, account_id, params) do
     Repo.rows!(
       """
-      select t.id::text, t.external_id, t.date, t.replaced_pending,
+      select t.id, t.external_id, t.date, t.replaced_pending,
              t.excluded, t.edited_fields, t.import_id is not null as imported
       from transactions t
-      where t.account_id = $1::text::uuid and #{condition}
+      where t.account_id = $1 and #{condition}
       """,
       [account_id | params]
     )
@@ -165,20 +165,18 @@ defmodule Sense.BankTransactions do
 
   # Whether a transaction has posted is the bank's fact, so it changes even when a
   # person edited the transaction.
-  defp refresh_protected(account, %{excluded: false, imported: false} = existing, incoming) do
+  defp refresh_protected(%{excluded: false, imported: false} = existing, incoming) do
     Repo.query!(
-      "update transactions set pending = $2, updated_at = now() where id = $1::text::uuid and pending <> $2",
+      "update transactions set pending = $2, updated_at = now() where id = $1 and pending <> $2",
       [existing.id, incoming.pending]
     )
-
-    AccountHistory.changed_on(account.id, existing.date)
   end
 
-  defp refresh_protected(_account, _existing, _incoming), do: :ok
+  defp refresh_protected(_existing, _incoming), do: :ok
 
   defp set_external_id(existing, external_id) do
     Repo.query!(
-      "update transactions set external_id = $2, updated_at = now() where id = $1::text::uuid",
+      "update transactions set external_id = $2, updated_at = now() where id = $1",
       [existing.id, external_id]
     )
   end
@@ -188,13 +186,14 @@ defmodule Sense.BankTransactions do
       Repo.rows!(
         """
         insert into transactions (
-          account_id, external_id, name, date, amount, pending, created_at, updated_at
+          account_id, user_id, external_id, name, date, amount, pending
         )
-        values ($1::text::uuid, $2, $3, $4, $5, $6, now(), now())
-        returning id::text
+        values ($1, $2, $3, $4, $5, $6, $7)
+        returning id
         """,
         [
           account.id,
+          account.user_id,
           incoming.external_id,
           incoming.name,
           incoming.date,
@@ -203,7 +202,6 @@ defmodule Sense.BankTransactions do
         ]
       )
 
-    AccountHistory.changed_on(account.id, incoming.date)
     set_details(account, id, incoming)
   end
 
@@ -219,7 +217,7 @@ defmodule Sense.BankTransactions do
           replaced_pending = $6,
           rules_checked_at = null,
           updated_at = now()
-      where id = $1::text::uuid
+      where id = $1
       """,
       [
         existing.id,
@@ -230,8 +228,6 @@ defmodule Sense.BankTransactions do
         existing.replaced_pending
       ]
     )
-
-    AccountHistory.changed_on(account.id, Enum.min([existing.date, incoming.date], Date))
 
     AutomaticFieldChanges.set_field("name", "text", "plaid", [
       {existing.id, incoming.name}
@@ -267,8 +263,7 @@ defmodule Sense.BankTransactions do
             when $3 = 'investment_contribution' and not linked.is_transfer
               then coalesce(t.category_id, (
                 select c.id from categories c
-                join accounts a on a.user_id = c.user_id
-                where a.id = t.account_id and c.name = 'Investment Contributions'
+                where c.user_id = t.user_id and c.name = 'Investment Contributions'
               ))
             else t.category_id
           end,
@@ -276,10 +271,10 @@ defmodule Sense.BankTransactions do
       from (
         select exists (
           select 1 from transfers tr
-          where $1::text::uuid in (tr.inflow_transaction_id, tr.outflow_transaction_id)
+          where $1 in (tr.inflow_transaction_id, tr.outflow_transaction_id)
         ) as is_transfer
       ) linked
-      where t.id = $1::text::uuid
+      where t.id = $1
       """,
       [transaction_id, label, kind]
     )
@@ -288,17 +283,13 @@ defmodule Sense.BankTransactions do
   defp delete_removed(_account_id, []), do: :ok
 
   defp delete_removed(account_id, external_ids) do
-    removed =
-      Repo.rows!(
-        """
-        select id::text, date from transactions
-        where account_id = $1::text::uuid and external_id = any($2::text[])
-        """,
-        [account_id, external_ids]
-      )
-
-    TransactionEditing.delete_with_split_parts(Enum.map(removed, & &1.id))
-    Enum.each(removed, &AccountHistory.changed_on(account_id, &1.date))
+    """
+    select id from transactions
+    where account_id = $1 and external_id = any($2::text[])
+    """
+    |> Repo.rows!([account_id, external_ids])
+    |> Enum.map(& &1.id)
+    |> TransactionEditing.delete_with_split_parts()
   end
 
   defp name(transaction) do

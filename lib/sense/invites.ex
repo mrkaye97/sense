@@ -12,7 +12,7 @@ defmodule Sense.Invites do
   @doc "Returns the id that goes in the link."
   def create(user_id) do
     [%{id: id}] =
-      Repo.rows!("insert into invites (invited_by) values ($1::text::uuid) returning id::text", [
+      Repo.rows!("insert into invites (invited_by) values ($1) returning id", [
         user_id
       ])
 
@@ -71,10 +71,9 @@ defmodule Sense.Invites do
     case Repo.rows!(
            """
            insert into users (email, password_digest, timezone)
-           select $1, $2, $3
-           where not exists (select 1 from users where lower(email) = $1)
+           values ($1, $2, $3)
            on conflict (email) do nothing
-           returning id::text
+           returning id
            """,
            [email, password_digest, timezone]
          ) do

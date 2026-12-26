@@ -63,11 +63,7 @@ defmodule Sense.RuleConditions do
   end
 
   defp condition_sql(%{type: "transaction_type"}, parameter) do
-    """
-    case when t.kind in ('funds_movement', 'cc_payment', 'investment_contribution') then 'transfer'
-         when t.amount < 0 then 'income'
-         else 'expense' end = #{parameter}::text
-    """
+    "t.flow::text = #{parameter}::text"
   end
 
   defp condition_sql(%{type: "transaction_account", operator: operator}, parameter)

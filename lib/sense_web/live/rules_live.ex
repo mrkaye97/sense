@@ -51,7 +51,7 @@ defmodule SenseWeb.RulesLive do
     actions =
       if params["category_id"] in [nil, ""],
         do: %{},
-        else: %{"set_transaction_category" => params["category_id"]}
+        else: %{set_category_id: params["category_id"]}
 
     {:noreply, start_editing(socket, new_rule(socket, name, actions))}
   end
@@ -180,19 +180,15 @@ defmodule SenseWeb.RulesLive do
       end
 
     actions =
-      for type <- [
-            "set_transaction_category",
-            "set_transaction_name",
-            "set_investment_activity_label"
-          ],
-          value = String.trim(params[type] || ""),
+      for type <- [:set_category_id, :set_name, :set_investment_activity_label],
+          value = String.trim(params["#{type}"] || ""),
           value != "",
           into: %{},
           do: {type, value}
 
     actions =
-      if params["exclude_transaction"] == "true",
-        do: Map.put(actions, "exclude_transaction", nil),
+      if params["exclude"] == "true",
+        do: Map.put(actions, :exclude, true),
         else: actions
 
     name = String.trim(params["name"] || "")
@@ -216,7 +212,7 @@ defmodule SenseWeb.RulesLive do
   defp in_order(indexed), do: Enum.sort_by(indexed, fn {index, _} -> String.to_integer(index) end)
 
   defp built_in?(rule) do
-    Enum.any?(["fill_similar_merchants", "bayes_categorize"], &Map.has_key?(rule.actions, &1))
+    Enum.any?([:fill_similar_merchants, :classify_category], &Map.has_key?(rule.actions, &1))
   end
 
   defp condition_value_text(%{operator: operator}, _accounts)
@@ -235,14 +231,14 @@ defmodule SenseWeb.RulesLive do
 
   defp condition_value_text(%{value: value}, _accounts), do: value
 
-  defp describe_action({"set_transaction_name", name}), do: "Rename to “#{name}”"
-  defp describe_action({"exclude_transaction", _}), do: "Exclude from reports"
-  defp describe_action({"set_investment_activity_label", label}), do: "Label as #{label}"
+  defp describe_action({:set_name, name}), do: "Rename to “#{name}”"
+  defp describe_action({:exclude, _}), do: "Exclude from reports"
+  defp describe_action({:set_investment_activity_label, label}), do: "Label as #{label}"
 
-  defp describe_action({"fill_similar_merchants", _}),
+  defp describe_action({:fill_similar_merchants, _}),
     do: "Copy the merchant of nearly identical names"
 
-  defp describe_action({"bayes_categorize", _}),
+  defp describe_action({:classify_category, _}),
     do: "Guess the category from earlier transactions"
 
   def render(assigns) do
@@ -339,11 +335,10 @@ defmodule SenseWeb.RulesLive do
   attr :categories, :list, required: true
 
   defp changes(assigns) do
-    {category_id, other_actions} = Map.pop(assigns.actions, "set_transaction_category")
+    {category_id, other_actions} = Map.pop(assigns.actions, :set_category_id)
 
     assigns =
       assign(assigns,
-        category_id: category_id,
         category: Enum.find(assigns.categories, &(&1.id == category_id)),
         other_actions: other_actions
       )
@@ -353,7 +348,6 @@ defmodule SenseWeb.RulesLive do
       <span :if={@category} class="inline-flex items-center gap-2.5">
         <.category_icon name={@category.parent_name || @category.name} color={@category.color} />{@category.full_name}
       </span>
-      <span :if={@category_id && !@category} class="text-negative">Deleted category</span>
       <span :for={action <- @other_actions} class="text-muted">{describe_action(action)}</span>
     </div>
     """
@@ -438,17 +432,17 @@ defmodule SenseWeb.RulesLive do
             <label>
               <span class="text-muted">Set category to</span>
               <.category_select
-                name="set_transaction_category"
+                name="set_category_id"
                 empty_label="Don't change"
                 categories={@categories}
-                selected={@editing.actions["set_transaction_category"]}
+                selected={@editing.actions[:set_category_id]}
               />
             </label>
             <label>
               <span class="text-muted">Rename to</span>
               <input
-                name="set_transaction_name"
-                value={@editing.actions["set_transaction_name"]}
+                name="set_name"
+                value={@editing.actions[:set_name]}
                 placeholder="Don't change"
                 class="field w-full"
               />
@@ -456,16 +450,16 @@ defmodule SenseWeb.RulesLive do
             <label class="flex items-center gap-1.5">
               <input
                 type="checkbox"
-                name="exclude_transaction"
+                name="exclude"
                 value="true"
-                checked={Map.has_key?(@editing.actions, "exclude_transaction")}
+                checked={Map.has_key?(@editing.actions, :exclude)}
               /> Exclude from reports
             </label>
           </div>
         </fieldset>
         <details
           id="rule-more-options"
-          open={@editing.actions["set_investment_activity_label"] != nil}
+          open={@editing.actions[:set_investment_activity_label] != nil}
           phx-mounted={JS.ignore_attributes("open")}
           class="border-t border-line pt-3"
         >
@@ -478,7 +472,7 @@ defmodule SenseWeb.RulesLive do
                 <option
                   :for={label <- Rules.activity_labels()}
                   value={label}
-                  selected={label == @editing.actions["set_investment_activity_label"]}
+                  selected={label == @editing.actions[:set_investment_activity_label]}
                 >
                   {label}
                 </option>

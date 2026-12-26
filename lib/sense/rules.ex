@@ -29,6 +29,15 @@ defmodule Sense.Rules do
     "Exchange",
     "Other"
   ]
+  # Each is a column of `rules`.
+  @actions [
+    :set_category_id,
+    :set_name,
+    :set_investment_activity_label,
+    :exclude,
+    :fill_similar_merchants,
+    :classify_category
+  ]
   @maximum_examples 5000
   @days_before_own_labels_count 90
 
@@ -36,20 +45,25 @@ defmodule Sense.Rules do
 
   @doc """
   All rules in order. `groups` is explained in `Sense.RuleConditions`. `actions`
-  maps an action type to its value.
+  has only the changes that the rule makes.
   """
   def list(user_id) do
     for rule <-
           Repo.rows!(
             """
-            select id::text, name, active, position, conditions as groups, actions
+            select id, name, active, position, conditions as groups, #{Enum.join(@actions, ", ")}
             from rules
-            where user_id = $1::text::uuid
+            where user_id = $1
             order by position, created_at, id
             """,
             [user_id]
           ) do
-      %{rule | groups: Enum.map(rule.groups, fn group -> Enum.map(group, &condition/1) end)}
+      {actions, rule} = Map.split(rule, @actions)
+
+      Map.merge(rule, %{
+        groups: Enum.map(rule.groups, fn group -> Enum.map(group, &condition/1) end),
+        actions: Map.reject(actions, fn {_, value} -> value in [nil, false] end)
+      })
     end
   end
 
@@ -62,9 +76,9 @@ defmodule Sense.Rules do
   def create_built_in_rules(user_id) do
     Repo.query!(
       """
-      insert into rules (user_id, active, position, actions)
-      values ($1::text::uuid, true, 1, '{"fill_similar_merchants": null}'),
-             ($1::text::uuid, true, 2, '{"bayes_categorize": null}')
+      insert into rules (user_id, active, position, fill_similar_merchants, classify_category)
+      values ($1::uuid, true, 1, true, false),
+             ($1::uuid, true, 2, false, true)
       """,
       [user_id]
     )
@@ -80,14 +94,28 @@ defmodule Sense.Rules do
         [%{id: id}] =
           Repo.rows!(
             """
-            insert into rules (id, user_id, name, active, position, conditions, actions, created_at, updated_at)
-            values (coalesce($1::text::uuid, gen_random_uuid()), $5::text::uuid, $2, true, 0, $3, $4, now(), now())
+            insert into rules (
+              id, user_id, name, active, position, conditions, set_category_id, set_name,
+              set_investment_activity_label, exclude
+            )
+            values (coalesce($1, gen_random_uuid()), $2, $3, true, 0, $4, $5, $6, $7, $8)
             on conflict (id) do update
-            set name = excluded.name, conditions = excluded.conditions, actions = excluded.actions,
-                updated_at = now()
-            returning id::text
+            set name = excluded.name, conditions = excluded.conditions,
+                set_category_id = excluded.set_category_id, set_name = excluded.set_name,
+                set_investment_activity_label = excluded.set_investment_activity_label,
+                exclude = excluded.exclude, updated_at = now()
+            returning id
             """,
-            [rule.id, rule.name, rule.groups, rule.actions, user_id]
+            [
+              rule.id,
+              user_id,
+              rule.name,
+              rule.groups,
+              rule.actions[:set_category_id],
+              rule.actions[:set_name],
+              rule.actions[:set_investment_activity_label],
+              Map.has_key?(rule.actions, :exclude)
+            ]
           )
 
         move(user_id, id, rule.position)
@@ -97,14 +125,14 @@ defmodule Sense.Rules do
   end
 
   def set_active(id, active) do
-    Repo.query!("update rules set active = $2, updated_at = now() where id = $1::text::uuid", [
+    Repo.query!("update rules set active = $2, updated_at = now() where id = $1", [
       id,
       active
     ])
   end
 
   def delete(user_id, id) do
-    Repo.query!("delete from rules where user_id = $1::text::uuid and id = $2::text::uuid", [
+    Repo.query!("delete from rules where user_id = $1 and id = $2", [
       user_id,
       id
     ])
@@ -120,7 +148,7 @@ defmodule Sense.Rules do
       rule.actions == %{} ->
         {:error, "Choose at least one change."}
 
-      not Categories.all_allowed?(user_id, [rule.actions["set_transaction_category"]]) ->
+      not Categories.all_allowed?(user_id, [rule.actions[:set_category_id]]) ->
         {:error, "Choose a category from the list."}
 
       true ->
@@ -155,12 +183,12 @@ defmodule Sense.Rules do
       """
       with others as (
         select id, row_number() over (order by position, created_at, id) as place
-        from rules where user_id = $3::text::uuid and id <> $1::text::uuid
+        from rules where user_id = $3 and id <> $1
       ),
       places as (
         select id, case when place >= $2 then place + 1 else place end as place from others
         union all
-        select $1::text::uuid, least($2::bigint, (select count(*) + 1 from others))
+        select $1::uuid, least($2::bigint, (select count(*) + 1 from others))
       )
       update rules set position = places.place, updated_at = now()
       from places
@@ -175,12 +203,11 @@ defmodule Sense.Rules do
     changed =
       Repo.rows!(
         """
-        select t.id::text
-        from transactions t
-        join accounts a on a.id = t.account_id
-        where a.user_id = $1::text::uuid
-          and (t.rules_checked_at is null
-               or t.rules_checked_at < (select max(updated_at) from rules where user_id = $1::text::uuid))
+        select id
+        from transactions
+        where user_id = $1
+          and (rules_checked_at is null
+               or rules_checked_at < (select max(updated_at) from rules where user_id = $1))
         """,
         [user_id]
       )
@@ -214,7 +241,7 @@ defmodule Sense.Rules do
                 changed = apply_action(user_id, type, value, MapSet.to_list(undecided_ids))
 
                 decided =
-                  if type in ["fill_similar_merchants", "bayes_categorize"],
+                  if type in [:fill_similar_merchants, :classify_category],
                     do: decided,
                     else:
                       Map.update(decided, field, matching_ids, &MapSet.union(&1, matching_ids))
@@ -225,10 +252,8 @@ defmodule Sense.Rules do
 
           Repo.query!(
             """
-            update transactions t set rules_checked_at = now()
-            from accounts a
-            where a.id = t.account_id and a.user_id = $1::text::uuid
-              and ($2::text[] is null or t.id = any($2::text[]::uuid[]))
+            update transactions set rules_checked_at = now()
+            where user_id = $1 and ($2::uuid[] is null or id = any($2))
             """,
             [user_id, transaction_ids]
           )
@@ -245,29 +270,29 @@ defmodule Sense.Rules do
     {conditions, params} = RuleConditions.to_sql(rule.groups, 3)
 
     """
-    select t.id::text
+    select t.id
     from transactions t
     join accounts a on a.id = t.account_id
-    where a.user_id = $1::text::uuid
-      and a.status = 'active'
+    where t.user_id = $1
+      and a.disabled_at is null
       and not exists (select 1 from transactions part where part.split_from_id = t.id)
-      and ($2::text[] is null or t.id = any($2::text[]::uuid[]))
+      and ($2::uuid[] is null or t.id = any($2))
       and #{conditions}
     """
     |> Repo.rows!([user_id, transaction_ids | params])
     |> MapSet.new(& &1.id)
   end
 
-  defp field("set_transaction_category"), do: "category_id"
-  defp field("bayes_categorize"), do: "category_id"
-  defp field("set_transaction_name"), do: "name"
-  defp field("exclude_transaction"), do: "excluded"
-  defp field("set_investment_activity_label"), do: "investment_activity_label"
-  defp field("fill_similar_merchants"), do: "merchant_name"
+  defp field(:set_category_id), do: "category_id"
+  defp field(:classify_category), do: "category_id"
+  defp field(:set_name), do: "name"
+  defp field(:exclude), do: "excluded"
+  defp field(:set_investment_activity_label), do: "investment_activity_label"
+  defp field(:fill_similar_merchants), do: "merchant_name"
 
   defp apply_action(_user_id, _type, _value, []), do: 0
 
-  defp apply_action(_user_id, "set_transaction_category", category_id, ids),
+  defp apply_action(_user_id, :set_category_id, category_id, ids),
     do:
       AutomaticFieldChanges.set_field(
         "category_id",
@@ -276,7 +301,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, category_id})
       )
 
-  defp apply_action(_user_id, "set_investment_activity_label", label, ids),
+  defp apply_action(_user_id, :set_investment_activity_label, label, ids),
     do:
       AutomaticFieldChanges.set_field(
         "investment_activity_label",
@@ -285,7 +310,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, label})
       )
 
-  defp apply_action(_user_id, "set_transaction_name", name, ids),
+  defp apply_action(_user_id, :set_name, name, ids),
     do:
       AutomaticFieldChanges.set_field(
         "name",
@@ -294,7 +319,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, name})
       )
 
-  defp apply_action(_user_id, "exclude_transaction", _, ids),
+  defp apply_action(_user_id, :exclude, _, ids),
     do:
       AutomaticFieldChanges.set_field(
         "excluded",
@@ -303,13 +328,13 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, "true"})
       )
 
-  defp apply_action(user_id, "fill_similar_merchants", _, ids) do
+  defp apply_action(user_id, :fill_similar_merchants, _, ids) do
     unknown =
       Repo.rows!(
         """
-        select t.id::text, t.name
+        select t.id, t.name
         from transactions t
-        where t.id = any($1::text[]::uuid[])
+        where t.id = any($1)
           and t.merchant_name is null
           and t.kind not in ('funds_movement', 'cc_payment', 'investment_contribution')
           and 'merchant_name' <> all(t.edited_fields)
@@ -324,8 +349,7 @@ defmodule Sense.Rules do
         """
         select t.name, t.merchant_name
         from transactions t
-        join accounts a on a.id = t.account_id
-        where a.user_id = $2::text::uuid
+        where t.user_id = $2
           and t.merchant_name is not null
           and t.kind not in ('funds_movement', 'cc_payment', 'investment_contribution')
           and not #{recently_set_by_sql("similar", "merchant_name_set_by", "merchant_name")}
@@ -345,13 +369,13 @@ defmodule Sense.Rules do
     end
   end
 
-  defp apply_action(user_id, "bayes_categorize", _, ids) do
+  defp apply_action(user_id, :classify_category, _, ids) do
     uncategorized =
       Repo.rows!(
         """
-        select t.id::text, t.amount, #{classifier_text_sql()} as text
+        select t.id, t.amount, #{classifier_text_sql()} as text
         from transactions t
-        where t.id = any($1::text[]::uuid[])
+        where t.id = any($1)
           and t.category_id is null
           and not t.excluded
           and t.kind not in ('funds_movement', 'cc_payment')
@@ -365,10 +389,9 @@ defmodule Sense.Rules do
     else
       model =
         """
-        select t.category_id::text, t.amount, #{classifier_text_sql()} as text
+        select t.category_id, t.amount, #{classifier_text_sql()} as text
         from transactions t
-        join accounts a on a.id = t.account_id
-        where a.user_id = $2::text::uuid
+        where t.user_id = $2
           and t.category_id is not null
           and not #{recently_set_by_sql("bayes", "category_set_by", "category_id")}
         order by t.created_at desc, t.id desc

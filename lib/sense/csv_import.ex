@@ -148,9 +148,9 @@ defmodule Sense.CsvImport do
   def match_existing(account_id, transactions) do
     existing =
       """
-      select id::text, date, amount, name
+      select id, date, amount, name
       from transactions
-      where account_id = $1::text::uuid
+      where account_id = $1
         and split_from_id is null
         and external_id is null
       order by created_at, id
@@ -196,12 +196,10 @@ defmodule Sense.CsvImport do
           |> Enum.split_with(& &1.id)
 
         import_id = insert_import(account_id)
-        transaction_ids = insert_transactions(account_id, import_id, new)
+        transaction_ids = insert_transactions(user_id, account_id, import_id, new)
         update_existing(existing)
 
         if transaction_ids != [], do: Rules.run(user_id, transaction_ids)
-        first_date = transactions |> Enum.map(& &1.date) |> Enum.min(Date)
-        AccountHistory.changed_on(account_id, first_date)
         AccountHistory.bring_up_to_date(account_id, Today.date(user_id))
         {:ok, import_id}
       end,
@@ -212,11 +210,11 @@ defmodule Sense.CsvImport do
   def list_imports(user_id) do
     Repo.rows!(
       """
-      select i.id::text, i.created_at, a.name as account_name, count(*) as transaction_count
+      select i.id, i.created_at, a.name as account_name, count(*) as transaction_count
       from imports i
       join accounts a on a.id = i.account_id
       join transactions t on t.import_id = i.id and t.split_from_id is null
-      where a.user_id = $1::text::uuid
+      where a.user_id = $1
       group by i.id, a.id
       order by i.created_at desc
       """,
@@ -231,10 +229,8 @@ defmodule Sense.CsvImport do
         transactions =
           Repo.rows!(
             """
-            select t.id::text, t.account_id::text, t.date
-            from transactions t
-            join accounts a on a.id = t.account_id
-            where a.user_id = $1::text::uuid and t.import_id = $2::text::uuid and t.split_from_id is null
+            select id from transactions
+            where user_id = $1 and import_id = $2 and split_from_id is null
             """,
             [user_id, import_id]
           )
@@ -245,12 +241,11 @@ defmodule Sense.CsvImport do
           """
           delete from imports i
           using accounts a
-          where a.id = i.account_id and a.user_id = $1::text::uuid and i.id = $2::text::uuid
+          where a.id = i.account_id and a.user_id = $1 and i.id = $2
           """,
           [user_id, import_id]
         )
 
-        Enum.each(transactions, &AccountHistory.changed_on(&1.account_id, &1.date))
         AccountHistory.bring_all_up_to_date(user_id, Today.date(user_id))
 
         {:ok, nil}
@@ -268,9 +263,7 @@ defmodule Sense.CsvImport do
     [%{id: id}] =
       Repo.rows!(
         """
-        insert into imports (account_id, created_at, updated_at)
-        values ($1::text::uuid, now(), now())
-        returning id::text
+        insert into imports (account_id) values ($1) returning id
         """,
         [account_id]
       )
@@ -278,16 +271,15 @@ defmodule Sense.CsvImport do
     id
   end
 
-  defp insert_transactions(account_id, import_id, transactions) do
+  defp insert_transactions(user_id, account_id, import_id, transactions) do
     """
     insert into transactions (
-      account_id, import_id, date, amount, name, notes, category_id,
-      created_at, updated_at
+      account_id, import_id, user_id, date, amount, name, notes, category_id
     )
-    select $1::text::uuid, $2::text::uuid, date, amount, name, notes, category_id, now(), now()
-    from unnest($3::date[], $4::numeric[], $5::text[], $6::text[], $7::text[]::uuid[])
+    select $1, $2, $8, date, amount, name, notes, category_id
+    from unnest($3::date[], $4::numeric[], $5::text[], $6::text[], $7::uuid[])
       as row (date, amount, name, notes, category_id)
-    returning id::text
+    returning id
     """
     |> Repo.rows!([
       account_id,
@@ -296,7 +288,8 @@ defmodule Sense.CsvImport do
       Enum.map(transactions, & &1.amount),
       Enum.map(transactions, & &1.name),
       Enum.map(transactions, & &1.notes),
-      Enum.map(transactions, & &1.category_id)
+      Enum.map(transactions, & &1.category_id),
+      user_id
     ])
     |> Enum.map(& &1.id)
   end
@@ -309,12 +302,12 @@ defmodule Sense.CsvImport do
           category_id = coalesce(new.category_id, t.category_id),
           edited_fields = array(
             select unnest(t.edited_fields)
-            union select 'notes' where new.notes is not null
-            union select 'category_id' where new.category_id is not null
+            union select 'notes'::transaction_field where new.notes is not null
+            union select 'category_id'::transaction_field where new.category_id is not null
             order by 1
           ),
           updated_at = now()
-      from unnest($1::text[]::uuid[], $2::text[], $3::text[]::uuid[]) as new (id, notes, category_id)
+      from unnest($1::uuid[], $2::text[], $3::uuid[]) as new (id, notes, category_id)
       where t.id = new.id
       """,
       [

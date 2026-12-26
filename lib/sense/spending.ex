@@ -13,12 +13,12 @@ defmodule Sense.Spending do
   from transactions t
   join accounts a on a.id = t.account_id
   left join categories c on c.id = t.category_id
-  where a.user_id = $3::text::uuid
+  where t.user_id = $3
     and t.date between $1 and $2
     and not t.excluded
-    and a.status = 'active'
-    and t.kind not in ('funds_movement', 'cc_payment', 'one_time', 'investment_contribution')
-    and not #{Sense.Accounts.investment_transfer_sql()}
+    and a.disabled_at is null
+    and t.flow <> 'transfer'
+    and t.kind <> 'one_time'
     and #{Sense.Accounts.not_retirement_or_health_account_sql()}
   """
 
@@ -35,7 +35,7 @@ defmodule Sense.Spending do
     """
     with reportable_transactions as (#{@reportable_transactions})
     select date_trunc('month', date::timestamp)::date as month,
-           top_level_category_id::text as category_id,
+           top_level_category_id as category_id,
            greatest(sum(amount), 0) as total
     from reportable_transactions
     where top_level_category_id is not null or amount > 0
@@ -59,7 +59,7 @@ defmodule Sense.Spending do
         select date, top_level_category_id, sum(amount) as total
         from reportable_transactions
         where (top_level_category_id is not null or amount > 0)
-          and ($4::text is null or $4 in (category_id::text, top_level_category_id::text))
+          and ($4::uuid is null or $4 in (category_id, top_level_category_id))
         group by 1, 2
       ),
       running_totals as (
@@ -89,7 +89,7 @@ defmodule Sense.Spending do
     with reportable_transactions as (#{@reportable_transactions})
     select date_trunc('month', date::timestamp)::date as month, greatest(sum(amount), 0) as total
     from reportable_transactions
-    where $4 in (category_id::text, top_level_category_id::text)
+    where $4 in (category_id, top_level_category_id)
     group by 1
     """
     |> Repo.rows!([from, to, user_id, category_id])
@@ -118,7 +118,7 @@ defmodule Sense.Spending do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions})
-      select t.id::text, t.date, t.name, t.amount, a.name as account_name, r.category_id::text
+      select t.id, t.date, t.name, t.amount, a.name as account_name, r.category_id
       from reportable_transactions r
       join transactions t on t.id = r.transaction_id
       join accounts a on a.id = t.account_id
@@ -163,7 +163,7 @@ defmodule Sense.Spending do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions})
-      select category_id::text, top_level_category_id::text, sum(amount) as total
+      select category_id, top_level_category_id, sum(amount) as total
       from reportable_transactions
       group by category_id, top_level_category_id, category_id is null and amount < 0
       """,

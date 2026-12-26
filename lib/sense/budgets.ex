@@ -51,12 +51,12 @@ defmodule Sense.Budgets do
   def list(user_id) do
     Repo.rows!(
       """
-      select b.id::text, b.month, b.created_at, b.updated_at,
+      select b.id, b.month, b.created_at, b.updated_at,
              coalesce(sum(bc.budgeted_spending) filter (where c.parent_id is null), 0) as budgeted
       from budgets b
       left join budget_categories bc on bc.budget_id = b.id
       left join categories c on c.id = bc.category_id
-      where b.user_id = $1::text::uuid
+      where b.user_id = $1
       group by b.id
       order by b.month desc
       """,
@@ -123,7 +123,7 @@ defmodule Sense.Budgets do
       Repo.query!(
         """
         insert into budgets (user_id, month, expected_income, created_at, updated_at)
-        values ($1::text::uuid, $2, (select expected_income from budgets where id = (#{latest_budget_before_sql()})), now(), now())
+        values ($1, $2, (select expected_income from budgets where id = (#{latest_budget_before_sql()})), now(), now())
         on conflict (user_id, month) do nothing
         """,
         [user_id, month]
@@ -131,11 +131,11 @@ defmodule Sense.Budgets do
 
       Repo.query!(
         """
-        insert into budget_categories (budget_id, category_id, budgeted_spending, rollover_enabled, created_at, updated_at)
-        select b.id, previous.category_id, previous.budgeted_spending, previous.rollover_enabled, now(), now()
+        insert into budget_categories (budget_id, user_id, category_id, budgeted_spending, rollover_enabled)
+        select b.id, b.user_id, previous.category_id, previous.budgeted_spending, previous.rollover_enabled
         from budgets b
         join budget_categories previous on previous.budget_id = (#{latest_budget_before_sql()})
-        where b.user_id = $1::text::uuid and b.month = $2
+        where b.user_id = $1 and b.month = $2
         on conflict (budget_id, category_id) do nothing
         """,
         [user_id, month]
@@ -147,7 +147,7 @@ defmodule Sense.Budgets do
 
   def set_expected_income(budget_id, amount) do
     Repo.query!(
-      "update budgets set expected_income = $2, updated_at = now() where id = $1::text::uuid",
+      "update budgets set expected_income = $2, updated_at = now() where id = $1",
       [
         budget_id,
         amount
@@ -158,13 +158,13 @@ defmodule Sense.Budgets do
   def set_amount(budget_id, category_id, amount) do
     Repo.query!(
       """
-      insert into budget_categories (budget_id, category_id, budgeted_spending, created_at, updated_at)
-      select b.id, c.id, $3, now(), now()
+      insert into budget_categories (budget_id, user_id, category_id, budgeted_spending)
+      select b.id, b.user_id, c.id, $3
       from budgets b
       join categories c on c.user_id = b.user_id
-      where b.id = $1::text::uuid and c.id = $2::text::uuid
+      where b.id = $1 and c.id = $2
       on conflict (budget_id, category_id) do update
-      set budgeted_spending = excluded.budgeted_spending, updated_at = now()
+      set budgeted_spending = excluded.budgeted_spending
       """,
       [budget_id, category_id, amount]
     )
@@ -174,13 +174,13 @@ defmodule Sense.Budgets do
   def set_carries_over(budget_id, category_id, carries_over) do
     Repo.query!(
       """
-      insert into budget_categories (budget_id, category_id, budgeted_spending, rollover_enabled, created_at, updated_at)
-      select later.id, $2::text::uuid, 0, $3, now(), now()
+      insert into budget_categories (budget_id, user_id, category_id, budgeted_spending, rollover_enabled)
+      select later.id, later.user_id, $2, 0, $3
       from budgets b
       join budgets later on later.user_id = b.user_id and later.month >= b.month
-      where b.id = $1::text::uuid
+      where b.id = $1
       on conflict (budget_id, category_id) do update
-      set rollover_enabled = excluded.rollover_enabled, updated_at = now()
+      set rollover_enabled = excluded.rollover_enabled
       """,
       [budget_id, category_id, carries_over]
     )
@@ -189,7 +189,7 @@ defmodule Sense.Budgets do
   defp latest_budget_before_sql do
     """
     select id from budgets
-    where user_id = $1::text::uuid and month < $2
+    where user_id = $1 and month < $2
     order by month desc
     limit 1
     """
@@ -197,13 +197,13 @@ defmodule Sense.Budgets do
 
   defp list_until(user_id, month) do
     """
-    select b.id::text, b.month, b.expected_income,
-           c.id::text as category_id, c.name, c.color,
+    select b.id, b.month, b.expected_income,
+           c.id as category_id, c.name, c.color,
            coalesce(bc.budgeted_spending, 0) as budgeted, coalesce(bc.rollover_enabled, false) as carries_over
     from budgets b
     join categories c on c.user_id = b.user_id and c.parent_id is null
     left join budget_categories bc on bc.budget_id = b.id and bc.category_id = c.id
-    where b.user_id = $1::text::uuid and b.month <= $2
+    where b.user_id = $1 and b.month <= $2
     order by b.month, coalesce(bc.budgeted_spending, 0) desc, lower(c.name)
     """
     |> Repo.rows!([user_id, month])

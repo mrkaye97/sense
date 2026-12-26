@@ -74,6 +74,44 @@ defmodule Sense.HoldingCalculation do
     |> Enum.map(&in_shares_of_that_day(&1, splits))
   end
 
+  @doc """
+  Joins days in a row on which a security's quantity and average cost stay the same.
+  `holdings` are in the order that `daily_holdings/6` returns them.
+  """
+  def positions(holdings) do
+    holdings
+    |> Enum.reject(&zero?(&1.quantity))
+    |> Enum.reduce([], fn holding, positions ->
+      case positions do
+        [latest | earlier] ->
+          if continues?(latest, holding),
+            do: [%{latest | last_day: holding.date} | earlier],
+            else: [new_position(holding) | positions]
+
+        [] ->
+          [new_position(holding)]
+      end
+    end)
+  end
+
+  defp new_position(holding) do
+    holding
+    |> Map.take([:security_id, :quantity, :average_cost])
+    |> Map.merge(%{first_day: holding.date, last_day: holding.date})
+  end
+
+  defp continues?(position, holding) do
+    position.security_id == holding.security_id and
+      Date.add(position.last_day, 1) == holding.date and
+      Decimal.equal?(position.quantity, holding.quantity) and
+      same_cost?(position.average_cost, holding.average_cost)
+  end
+
+  defp same_cost?(nil, nil), do: true
+  defp same_cost?(nil, _), do: false
+  defp same_cost?(_, nil), do: false
+  defp same_cost?(cost, other_cost), do: Decimal.equal?(cost, other_cost)
+
   # A split changes the number of shares and the price per share, not the value.
   # Everything is calculated in today's shares so quantities can be added up.
   defp in_todays_shares(row, splits) do

@@ -71,10 +71,10 @@ defmodule SenseWeb.Api.AccountsController do
     %{
       id: DerivedId.from([account.id, holding.security_id, holding.date]),
       date: holding.date,
-      qty: decimal(holding.qty),
+      qty: decimal(holding.quantity),
       price: money(holding.price),
       amount: money(holding.amount),
-      avg_cost: holding.cost_basis && money(holding.cost_basis),
+      avg_cost: holding.average_cost && money(holding.average_cost),
       currency: "USD",
       account: %{id: account.id, name: account.name, account_type: account_type(account.type)},
       security: %{id: holding.security_id, ticker: holding.ticker, name: holding.name}

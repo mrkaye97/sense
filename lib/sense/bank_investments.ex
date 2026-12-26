@@ -1,7 +1,7 @@
 defmodule Sense.BankInvestments do
   @moduledoc "Saves the trades, cash movements and holdings a bank sent for one account."
 
-  alias Sense.{AccountHistory, BankTransactions, Repo}
+  alias Sense.{BankTransactions, Repo}
 
   import Sense.BankTransactions, only: [decimal: 1]
 
@@ -68,36 +68,20 @@ defmodule Sense.BankInvestments do
     end
   end
 
-  # Banks don't always name the same exchange for a security, so the ticker decides.
+  # Banks don't always name the same exchange for a security, so only the ticker counts.
   defp find_or_create_security(security) do
     ticker = security["ticker_symbol"] |> String.trim() |> String.upcase()
-    exchange = security["market_identifier_code"]
 
-    existing =
-      Repo.rows!(
-        """
-        select id::text from securities
-        where upper(ticker) = $1
-        order by upper(exchange_operating_mic) = upper($2::text) desc nulls last, created_at
-        limit 1
-        """,
-        [ticker, exchange]
-      )
-
-    case existing do
+    case Repo.rows!("select id from securities where upper(ticker) = $1", [ticker]) do
       [%{id: id}] ->
         id
 
       [] ->
         [%{id: id}] =
-          Repo.rows!(
-            """
-            insert into securities (ticker, exchange_operating_mic, name, created_at, updated_at)
-            values ($1, $2, $3, now(), now())
-            returning id::text
-            """,
-            [ticker, exchange, security["name"]]
-          )
+          Repo.rows!("insert into securities (ticker, name) values ($1, $2) returning id", [
+            ticker,
+            security["name"]
+          ])
 
         id
     end
@@ -146,10 +130,10 @@ defmodule Sense.BankInvestments do
     transactions =
       Repo.rows!(
         """
-        select id::text, 'Transaction' as type, external_id, date, name, amount,
+        select id, 'Transaction' as type, external_id, date, name, amount,
                'name' = any(edited_fields) or name_set_by is not distinct from 'rule' as renamed
         from transactions
-        where account_id = $1::text::uuid and external_id is not null
+        where account_id = $1 and external_id is not null
         order by created_at
         """,
         [account_id]
@@ -158,10 +142,10 @@ defmodule Sense.BankInvestments do
     trades =
       Repo.rows!(
         """
-        select id::text, 'Trade' as type, external_id, date, name, amount, false as renamed,
-               security_id::text, qty as quantity, price
+        select id, 'Trade' as type, external_id, date, name, amount, false as renamed,
+               security_id, qty as quantity, price
         from trades
-        where account_id = $1::text::uuid and external_id is not null
+        where account_id = $1 and external_id is not null
         order by created_at
         """,
         [account_id]
@@ -269,10 +253,9 @@ defmodule Sense.BankInvestments do
     Repo.query!(
       """
       insert into trades (
-        account_id, external_id, name, date, security_id, qty, price, investment_activity_label,
-        created_at, updated_at
+        account_id, external_id, name, date, security_id, qty, price, investment_activity_label
       )
-      values ($1::text::uuid, $2, $3, $4, $5::text::uuid, $6, $7, $8, now(), now())
+      values ($1, $2, $3, $4, $5, $6, $7, $8)
       """,
       [
         account.id,
@@ -285,20 +268,17 @@ defmodule Sense.BankInvestments do
         trade.label
       ]
     )
-
-    AccountHistory.changed_on(account.id, trade.date)
   end
 
-  defp store_transaction(account, %{type: "Trade"} = trade, existing) do
+  defp store_transaction(_account, %{type: "Trade"} = trade, existing) do
     unless same_date_and_amount?(existing, trade) and existing.security_id == trade.security_id and
              Decimal.equal?(existing.quantity, trade.quantity) and
              Decimal.equal?(existing.price, trade.price) do
       Repo.query!(
         """
         update trades
-        set name = $2, date = $3, security_id = $4::text::uuid, qty = $5, price = $6,
-            updated_at = now()
-        where id = $1::text::uuid
+        set name = $2, date = $3, security_id = $4, qty = $5, price = $6
+        where id = $1
         """,
         [
           existing.id,
@@ -309,8 +289,6 @@ defmodule Sense.BankInvestments do
           trade.price
         ]
       )
-
-      AccountHistory.changed_on(account.id, Enum.min([existing.date, trade.date], Date))
     end
   end
 
@@ -320,12 +298,12 @@ defmodule Sense.BankInvestments do
   end
 
   defp set_external_id(existing, external_id) do
-    table = if existing.type == "Trade", do: "trades", else: "transactions"
+    sql =
+      if existing.type == "Trade",
+        do: "update trades set external_id = $2 where id = $1",
+        else: "update transactions set external_id = $2, updated_at = now() where id = $1"
 
-    Repo.query!(
-      "update #{table} set external_id = $2, updated_at = now() where id = $1::text::uuid",
-      [existing.id, external_id]
-    )
+    Repo.query!(sql, [existing.id, external_id])
   end
 
   defp value(holding) do
@@ -344,51 +322,40 @@ defmodule Sense.BankInvestments do
       |> Enum.group_by(&securities[&1["security_id"]])
       |> Enum.map(fn {security_id, positions} -> combined(security_id, positions) end)
 
-    %{num_rows: deleted} =
-      Repo.query!(
-        """
-        delete from holdings
-        where account_id = $1::text::uuid and reported_by_bank
-          and (date > $2 or (date = $2 and security_id <> all($3::text[]::uuid[])))
-        """,
-        [account.id, date, Enum.map(rows, & &1.security_id)]
-      )
+    Repo.query!(
+      """
+      delete from bank_holdings
+      where account_id = $1 and (date > $2 or (date = $2 and security_id <> all($3)))
+      """,
+      [account.id, date, Enum.map(rows, & &1.security_id)]
+    )
 
-    %{num_rows: changed} =
-      Repo.query!(
-        """
-        insert into holdings (
-          account_id, security_id, date, reported_by_bank, qty, price, amount, cost_basis,
-          cost_basis_source, created_at, updated_at
-        )
-        select $1::text::uuid, security_id, $2, true, quantity, price, amount, cost,
-               case when cost is not null then 'provider'::cost_basis_source end, now(), now()
-        from unnest($3::text[]::uuid[], $4::numeric[], $5::numeric[], $6::numeric[], $7::numeric[])
-          as row (security_id, quantity, price, amount, cost)
-        on conflict (account_id, security_id, date) do update
-        set reported_by_bank = true,
-            qty = excluded.qty, price = excluded.price, amount = excluded.amount,
-            cost_basis = coalesce(excluded.cost_basis, holdings.cost_basis),
-            cost_basis_source = coalesce(excluded.cost_basis_source, holdings.cost_basis_source),
-            updated_at = now()
-        where (holdings.reported_by_bank, holdings.qty, holdings.price, holdings.amount,
-               holdings.cost_basis, holdings.cost_basis_source)
-          is distinct from (excluded.reported_by_bank, excluded.qty, excluded.price, excluded.amount,
-                            coalesce(excluded.cost_basis, holdings.cost_basis),
-                            coalesce(excluded.cost_basis_source, holdings.cost_basis_source))
-        """,
-        [
-          account.id,
-          date,
-          Enum.map(rows, & &1.security_id),
-          Enum.map(rows, & &1.quantity),
-          Enum.map(rows, & &1.price),
-          Enum.map(rows, & &1.amount),
-          Enum.map(rows, & &1.average_cost)
-        ]
+    Repo.query!(
+      """
+      insert into bank_holdings (
+        account_id, date, security_id, quantity, price, amount, average_cost
       )
-
-    if deleted + changed > 0, do: AccountHistory.changed_on(account.id, date)
+      select $1, $2, security_id, quantity, price, amount, average_cost
+      from unnest($3::uuid[], $4::numeric[], $5::numeric[], $6::numeric[], $7::numeric[])
+        as row (security_id, quantity, price, amount, average_cost)
+      on conflict (account_id, date, security_id) do update
+      set quantity = excluded.quantity, price = excluded.price, amount = excluded.amount,
+          average_cost = coalesce(excluded.average_cost, bank_holdings.average_cost)
+      where (bank_holdings.quantity, bank_holdings.price, bank_holdings.amount,
+             bank_holdings.average_cost)
+        is distinct from (excluded.quantity, excluded.price, excluded.amount,
+                          coalesce(excluded.average_cost, bank_holdings.average_cost))
+      """,
+      [
+        account.id,
+        date,
+        Enum.map(rows, & &1.security_id),
+        Enum.map(rows, & &1.quantity),
+        Enum.map(rows, & &1.price),
+        Enum.map(rows, & &1.amount),
+        Enum.map(rows, & &1.average_cost)
+      ]
+    )
   end
 
   defp combined(security_id, positions) do

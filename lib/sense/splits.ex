@@ -10,11 +10,11 @@ defmodule Sense.Splits do
   def list_parts(transaction_id) do
     Repo.rows!(
       """
-      select t.id::text, t.name, t.amount, t.date, t.excluded, t.category_id::text,
+      select t.id, t.name, t.amount, t.date, t.excluded, t.category_id,
              c.name as category_name, c.color as category_color
       from transactions t
       left join categories c on c.id = t.category_id
-      where t.split_from_id::text = $1
+      where t.split_from_id = $1
       order by t.date, t.created_at, t.id
       """,
       [transaction_id]
@@ -42,7 +42,7 @@ defmodule Sense.Splits do
         Enum.each(parts, &insert_part(transaction_id, &1))
 
         Repo.query!(
-          "update transactions set excluded = true, updated_at = now() where id = $1::text::uuid",
+          "update transactions set excluded = true, updated_at = now() where id = $1",
           [transaction_id]
         )
 
@@ -78,7 +78,7 @@ defmodule Sense.Splits do
 
       with :ok <- delete_parts(transaction_id) do
         Repo.query!(
-          "update transactions set excluded = false, updated_at = now() where id = $1::text::uuid",
+          "update transactions set excluded = false, updated_at = now() where id = $1",
           [transaction_id]
         )
 
@@ -120,7 +120,7 @@ defmodule Sense.Splits do
           select 1
           from transactions part
           join transfers on part.id in (transfers.inflow_transaction_id, transfers.outflow_transaction_id)
-          where part.split_from_id = $1::text::uuid
+          where part.split_from_id = $1
         ) as in_transfer
         """,
         [transaction_id]
@@ -142,13 +142,13 @@ defmodule Sense.Splits do
     Repo.query!(
       """
       insert into transactions (
-        split_from_id, account_id, name, amount, date, category_id, excluded, merchant_name, kind,
-        investment_activity_label, import_id, created_at, updated_at
+        split_from_id, account_id, user_id, name, amount, date, category_id, excluded, merchant_name,
+        kind, investment_activity_label, import_id, created_at, updated_at
       )
-      select id, account_id, $2, $3, $4, $5::text::uuid, $6, merchant_name, kind,
+      select id, account_id, user_id, $2, $3, $4, $5, $6, merchant_name, kind,
              investment_activity_label, import_id, clock_timestamp(), clock_timestamp()
       from transactions
-      where id = $1::text::uuid
+      where id = $1
       """,
       [
         transaction_id,

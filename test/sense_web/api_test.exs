@@ -9,7 +9,7 @@ defmodule SenseWeb.ApiTest do
         """
         insert into users (email, password_digest, timezone)
         values ('person@example.com', $1, 'America/New_York')
-        returning id::text
+        returning id
         """,
         [Bcrypt.hash_pwd_salt("correct password")]
       )
@@ -18,8 +18,8 @@ defmodule SenseWeb.ApiTest do
       Repo.rows!(
         """
         insert into accounts (user_id, name, type, balance)
-        values ($1::text::uuid, 'Card', 'CreditCard', 0)
-        returning id::text
+        values ($1::uuid, 'Card', 'CreditCard', 0)
+        returning id
         """,
         [user.id]
       )
@@ -177,8 +177,8 @@ defmodule SenseWeb.ApiTest do
     Repo.rows!(
       """
       insert into categories (user_id, name, parent_id)
-      values ($1::text::uuid, $2, $3::text::uuid)
-      returning id::text
+      values ($1::uuid, $2, $3::uuid)
+      returning id
       """,
       [user_id, name, parent_id]
     )

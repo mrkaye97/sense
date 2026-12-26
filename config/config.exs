@@ -11,7 +11,9 @@ config :sense,
   ecto_repos: [Sense.Repo]
 
 # Existing databases record their migrations here, not in Ecto's default table.
-config :sense, Sense.Repo, migration_source: "ecto_schema_migrations"
+config :sense, Sense.Repo,
+  migration_source: "ecto_schema_migrations",
+  types: Sense.PostgresTypes
 
 config :sense, Oban,
   repo: Sense.Repo,

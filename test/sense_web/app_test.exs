@@ -16,7 +16,7 @@ defmodule SenseWeb.AppTest do
 
     [groceries] =
       Repo.rows!(
-        "insert into categories (user_id, name) select id, 'Groceries' from users returning id::text"
+        "insert into categories (user_id, name) select id, 'Groceries' from users returning id"
       )
 
     checking = insert_account("Checking", "Depository", 1000)
@@ -71,7 +71,7 @@ defmodule SenseWeb.AppTest do
       "insert into categories (user_id, name, parent_id) select user_id, 'Bakery', id from categories"
     )
 
-    [bakery] = Repo.rows!("select id::text from categories where name = 'Bakery'")
+    [bakery] = Repo.rows!("select id from categories where name = 'Bakery'")
     insert_transaction(card, "Croissants", 25, "standard", bakery.id)
     insert_transaction(card, "Bread last year", 60, "standard", bakery.id)
 
@@ -172,7 +172,7 @@ defmodule SenseWeb.AppTest do
 
     {:ok, page, _html} = live(conn, ~p"/rules?name=shop")
 
-    page |> form("#rule-form", %{set_transaction_category: groceries}) |> render_submit()
+    page |> form("#rule-form", %{set_category_id: groceries}) |> render_submit()
     page |> element("button", "Run now") |> render_click()
 
     # The person chose no category for the book shop, so the rule leaves it alone.
@@ -187,7 +187,7 @@ defmodule SenseWeb.AppTest do
     card: card,
     groceries: groceries
   } do
-    [%{id: user_id}] = Repo.rows!("select id::text from users")
+    [%{id: user_id}] = Repo.rows!("select id from users")
     {:ok, bakery} = Categories.create(user_id, %{"name" => "Bakery", "parent_id" => groceries})
     {:ok, _} = Categories.create(user_id, %{"name" => "Market", "parent_id" => groceries})
     {:ok, _} = Categories.create(user_id, %{"name" => "Toys", "parent_id" => groceries})
@@ -249,7 +249,7 @@ defmodule SenseWeb.AppTest do
     assert {:error, {:live_redirect, %{to: "/"}}} = live(other, ~p"/accounts/#{checking}")
 
     [%{id: other_id}] =
-      Repo.rows!("select id::text from users where email = 'other@example.com'")
+      Repo.rows!("select id from users where email = 'other@example.com'")
 
     paycheck = transaction_id("Paycheck")
     assert TransactionEditing.get(other_id, paycheck) == nil
@@ -260,8 +260,8 @@ defmodule SenseWeb.AppTest do
     [others_account] =
       Repo.rows!(
         """
-        insert into accounts (user_id, name, type) values ($1::text::uuid, 'Theirs', 'Depository')
-        returning id::text
+        insert into accounts (user_id, name, type) values ($1::uuid, 'Theirs', 'Depository')
+        returning id
         """,
         [other_id]
       )
@@ -277,13 +277,13 @@ defmodule SenseWeb.AppTest do
 
     assert [%{count: 0}] =
              Repo.rows!(
-               "select count(*) from transactions where account_id = $1::text::uuid and rules_checked_at is not null",
+               "select count(*) from transactions where account_id = $1 and rules_checked_at is not null",
                [checking]
              )
   end
 
   defp transaction_id(name) do
-    [%{id: id}] = Repo.rows!("select id::text from transactions where name = $1", [name])
+    [%{id: id}] = Repo.rows!("select id from transactions where name = $1", [name])
     id
   end
 
@@ -293,7 +293,7 @@ defmodule SenseWeb.AppTest do
         """
         insert into accounts (user_id, name, type, balance)
         select id, $1, $2, $3 from users where email = 'person@example.com'
-        returning id::text
+        returning id
         """,
         [name, type, balance]
       )
@@ -301,7 +301,7 @@ defmodule SenseWeb.AppTest do
     Repo.query!(
       """
       insert into balances (account_id, date, balance)
-      values ($1::text::uuid, current_date - 1, $2)
+      values ($1::uuid, current_date - 1, $2)
       """,
       [account.id, balance]
     )
@@ -312,8 +312,9 @@ defmodule SenseWeb.AppTest do
   defp insert_transaction(account_id, name, amount, kind, category_id) do
     Repo.query!(
       """
-      insert into transactions (account_id, name, amount, kind, category_id, date)
-      values ($1::text::uuid, $2, $3, $4, $5::text::uuid, (now() at time zone 'America/New_York')::date)
+      insert into transactions (account_id, user_id, name, amount, kind, category_id, date)
+      select id, user_id, $2, $3, $4, $5, (now() at time zone 'America/New_York')::date
+      from accounts where id = $1
       """,
       [account_id, name, amount, kind, category_id]
     )

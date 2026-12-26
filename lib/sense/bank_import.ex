@@ -5,7 +5,7 @@ defmodule Sense.BankImport do
   leaves nothing half done and the next sync gets the same changes again.
   """
 
-  alias Sense.{AccountHistory, BankInvestments, BankTransactions, Repo}
+  alias Sense.{BankInvestments, BankTransactions, Repo}
 
   @account_types %{
     "depository" => "Depository",
@@ -27,7 +27,7 @@ defmodule Sense.BankImport do
     Repo.transact(
       fn ->
         [%{next_cursor: cursor}] =
-          Repo.rows!("select next_cursor from plaid_items where id = $1::text::uuid for update", [
+          Repo.rows!("select next_cursor from plaid_items where id = $1 for update", [
             bank_id
           ])
 
@@ -82,7 +82,7 @@ defmodule Sense.BankImport do
 
   defp linked_accounts(bank_id) do
     Repo.rows!(
-      "select id::text, plaid_id, mask, type, subtype from accounts where plaid_item_id = $1::text::uuid",
+      "select id, plaid_id, mask, type, subtype from accounts where plaid_item_id = $1",
       [bank_id]
     )
   end
@@ -111,13 +111,13 @@ defmodule Sense.BankImport do
       Repo.rows!(
         """
         insert into accounts (
-          id, user_id, plaid_item_id, plaid_id, mask, name, type, subtype, created_at, updated_at
+          id, user_id, plaid_item_id, plaid_id, mask, name, type, subtype
         )
-        select coalesce($1::text::uuid, gen_random_uuid()), user_id, id, $3, $4, $5, $6, $7, now(), now()
-        from plaid_items where id = $2::text::uuid
+        select coalesce($1, gen_random_uuid()), user_id, id, $3, $4, $5, $6, $7
+        from plaid_items where id = $2
         on conflict (id) do update
         set plaid_id = excluded.plaid_id, mask = excluded.mask, updated_at = now()
-        returning id::text, user_id::text, type
+        returning id, user_id, type
         """,
         [
           existing_id,
@@ -162,7 +162,7 @@ defmodule Sense.BankImport do
     latest =
       """
       select date from valuations
-      where account_id = $1::text::uuid and kind = 'current_anchor'
+      where account_id = $1 and kind = 'current_anchor'
       order by date desc
       limit 1
       """
@@ -174,8 +174,8 @@ defmodule Sense.BankImport do
     else
       Repo.query!(
         """
-        update valuations set kind = 'reconciliation', updated_at = now()
-        where account_id = $1::text::uuid and kind = 'current_anchor' and date < $2
+        update valuations set kind = 'reconciliation'
+        where account_id = $1 and kind = 'current_anchor' and date < $2
         """,
         [account.id, date]
       )
@@ -186,29 +186,25 @@ defmodule Sense.BankImport do
   end
 
   defp set_balance(account, kind, balance, date) do
-    %{num_rows: changed} =
-      Repo.query!(
-        """
-        insert into valuations (account_id, date, kind, balance, created_at, updated_at)
-        values ($1::text::uuid, $2, $3, $4, now(), now())
-        on conflict (account_id, date) do update
-        set balance = excluded.balance,
-            kind = case when excluded.kind = 'current_anchor' then excluded.kind else valuations.kind end,
-            updated_at = now()
-        where valuations.balance <> excluded.balance
-           or (excluded.kind = 'current_anchor' and valuations.kind <> 'current_anchor')
-        """,
-        [account.id, date, kind, balance]
-      )
-
-    if changed > 0, do: AccountHistory.changed_on(account.id, date)
+    Repo.query!(
+      """
+      insert into valuations (account_id, date, kind, balance)
+      values ($1, $2, $3, $4)
+      on conflict (account_id, date) do update
+      set balance = excluded.balance,
+          kind = case when excluded.kind = 'current_anchor' then excluded.kind else valuations.kind end
+      where valuations.balance <> excluded.balance
+         or (excluded.kind = 'current_anchor' and valuations.kind <> 'current_anchor')
+      """,
+      [account.id, date, kind, balance]
+    )
   end
 
   defp update_account_balance(account, balance, cash) do
     Repo.query!(
       """
       update accounts set balance = $2, cash_balance = $3, updated_at = now()
-      where id = $1::text::uuid
+      where id = $1
         and (balance, cash_balance) is distinct from ($2, $3)
       """,
       [account.id, balance, cash || balance]
@@ -221,7 +217,7 @@ defmodule Sense.BankImport do
       update plaid_items
       set next_cursor = coalesce($2, next_cursor), status = 'good',
           investments_updated_at = $3, updated_at = now()
-      where id = $1::text::uuid
+      where id = $1
       """,
       [
         bank_id,

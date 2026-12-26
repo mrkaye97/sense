@@ -2,15 +2,11 @@ defmodule Sense.Accounts do
   alias Sense.Repo
 
   @account_columns """
-  a.id::text, a.name, a.type, a.subtype, a.classification, a.institution_name,
-  a.balance, a.cash_balance, a.status, a.plaid_item_id::text as bank_id,
+  a.id, a.name, a.type, a.subtype, a.classification, a.institution_name,
+  a.balance, a.cash_balance, a.plaid_item_id as bank_id,
+  case when a.disabled_at is null then 'active' else 'disabled' end as status,
   a.created_at, a.updated_at
   """
-
-  @doc "Money moved inside or between investment accounts, which is neither income nor an expense."
-  def investment_transfer_sql do
-    "coalesce(t.investment_activity_label in ('Transfer', 'Sweep In', 'Sweep Out', 'Exchange'), false)"
-  end
 
   @doc "A SQL condition on the accounts alias `a`."
   def not_retirement_or_health_account_sql do
@@ -27,7 +23,7 @@ defmodule Sense.Accounts do
       """
       select #{@account_columns}
       from accounts a
-      where a.user_id = $1::text::uuid and a.status = 'active'
+      where a.user_id = $1 and a.disabled_at is null
       order by a.type, lower(a.name)
       """,
       [user_id]
@@ -35,7 +31,7 @@ defmodule Sense.Accounts do
   end
 
   def get_account(user_id, id) do
-    "select #{@account_columns} from accounts a where a.user_id = $1::text::uuid and a.id::text = $2"
+    "select #{@account_columns} from accounts a where a.user_id = $1 and a.id::text = $2"
     |> Repo.rows!([user_id, id])
     |> List.first()
   end
@@ -50,35 +46,21 @@ defmodule Sense.Accounts do
 
   def signed_balance(%{balance: balance}), do: balance
 
-  @doc """
-  The bank's latest snapshot when the account has one, otherwise the newest row
-  for each security.
-  """
+  @doc "What the bank last reported. A missing average cost comes from the trades."
   def current_holdings(account_id) do
     Repo.rows!(
       """
-      with latest_snapshot as (
-        select max(date) as date
-        from holdings
-        where account_id::text = $1 and reported_by_bank
-      )
-      select h.security_id::text, s.ticker, s.name, h.qty, h.price, h.amount, h.cost_basis, h.date
-      from holdings h
+      select h.security_id, s.ticker, s.name, h.quantity, h.price, h.amount, h.date,
+             coalesce(h.average_cost, p.average_cost) as average_cost
+      from bank_holdings h
       join securities s on s.id = h.security_id
-      cross join latest_snapshot
-      where h.account_id::text = $1
-        and h.qty <> 0
-        and case
-              when latest_snapshot.date is not null then
-                h.reported_by_bank and h.date = latest_snapshot.date
-              else
-                not exists (
-                  select 1 from holdings newer
-                  where newer.account_id = h.account_id
-                    and newer.security_id = h.security_id
-                    and newer.date > h.date
-                )
-            end
+      left join positions p
+        on p.account_id = h.account_id
+       and p.security_id = h.security_id
+       and p.held_during @> h.date
+      where h.account_id = $1
+        and h.date = (select max(date) from bank_holdings where account_id = $1)
+        and h.quantity <> 0
       order by h.amount desc
       """,
       [account_id]
@@ -89,14 +71,14 @@ defmodule Sense.Accounts do
   def list_trades(user_id, account_id, from) do
     Repo.rows!(
       """
-      select t.id::text, t.date, t.name, t.amount, t.qty, t.price, t.investment_activity_label,
-             a.id::text as account_id, a.name as account_name, a.type as account_type,
-             s.id::text as security_id, s.ticker, s.name as security_name
+      select t.id, t.date, t.name, t.amount, t.qty, t.price, t.investment_activity_label,
+             a.id as account_id, a.name as account_name, a.type as account_type,
+             s.id as security_id, s.ticker, s.name as security_name
       from trades t
       join accounts a on a.id = t.account_id
       left join securities s on s.id = t.security_id
-      where a.user_id = $1::text::uuid
-        and a.status = 'active'
+      where a.user_id = $1
+        and a.disabled_at is null
         and ($2::text is null or a.id::text = $2)
         and ($3::date is null or t.date >= $3)
       order by t.date desc, t.created_at desc, t.id desc
@@ -112,12 +94,12 @@ defmodule Sense.Accounts do
       with entries as (
         select id, date, name, amount, excluded, 'Transaction' as type, category_id, kind, pending, created_at
         from transactions t
-        where account_id::text = $1
+        where account_id = $1
           and not exists (select 1 from transactions part where part.split_from_id = t.id)
         union all
         select id, date, name, amount, false, 'Trade', null, null, false, created_at
         from trades
-        where account_id::text = $1
+        where account_id = $1
         union all
         select null, v.date,
                case
@@ -131,9 +113,9 @@ defmodule Sense.Accounts do
                v.balance, false, 'Valuation', null, null, false, v.created_at
         from valuations v
         join accounts a on a.id = v.account_id
-        where a.id::text = $1
+        where a.id = $1
       )
-      select e.id::text, e.date, e.name, e.amount, e.excluded, e.type,
+      select e.id, e.date, e.name, e.amount, e.excluded, e.type,
              c.name as category_name, c.color as category_color, e.kind, e.pending
       from entries e
       left join categories c on c.id = e.category_id

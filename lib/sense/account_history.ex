@@ -1,32 +1,21 @@
 defmodule Sense.AccountHistory do
   @moduledoc """
-  An account's holdings and balances on every day, calculated from its
-  transactions, trades, valuations and prices. `accounts.history_valid_until` is
-  the last day that is up to date. It's null when nothing has been calculated yet.
+  An account's positions and balances on every day, calculated from its
+  transactions, trades, valuations, bank holdings and prices.
+
+  `accounts.history_valid_until` is the last day that is up to date. It's null when
+  nothing has been calculated yet. Database triggers lower it when something that the
+  history depends on changes.
   """
 
   alias Sense.{BalanceCalculation, HoldingCalculation, Repo}
-
-  @doc """
-  Call this in the same database transaction as any change to a transaction, trade,
-  valuation or bank holding.
-  """
-  def changed_on(account_id, date) do
-    Repo.query!(
-      """
-      update accounts set history_valid_until = $2::date - 1
-      where id = $1::text::uuid and history_valid_until >= $2
-      """,
-      [account_id, date]
-    )
-  end
 
   def bring_all_up_to_date(user_id, today) do
     for %{id: id} <-
           Repo.rows!(
             """
-            select id::text from accounts
-            where user_id = $1::text::uuid
+            select id from accounts
+            where user_id = $1
               and (history_valid_until is null or history_valid_until < $2)
             """,
             [user_id, today]
@@ -42,7 +31,7 @@ defmodule Sense.AccountHistory do
       Repo.transact(fn ->
         [%{valid_until: valid_until}] =
           Repo.rows!(
-            "select history_valid_until as valid_until from accounts where id = $1::text::uuid for update",
+            "select history_valid_until as valid_until from accounts where id = $1 for update",
             [account_id]
           )
 
@@ -73,8 +62,13 @@ defmodule Sense.AccountHistory do
 
   defp on_day(%{holdings: holdings, balances: balances}, date) do
     %{
-      quantities:
-        for(h <- holdings, h.date == date, into: %{}, do: {h.security_id, rounded(h.quantity)}),
+      positions:
+        for(
+          h <- holdings,
+          h.date == date and not Decimal.equal?(h.quantity, 0),
+          into: %{},
+          do: {h.security_id, {rounded(h.quantity), h.average_cost && rounded(h.average_cost)}}
+        ),
       balances: for(b <- balances, b.date == date, do: {rounded(b.balance), rounded(b.cash)})
     }
   end
@@ -89,10 +83,10 @@ defmodule Sense.AccountHistory do
         """
         select date, balance, cash_balance as cash
         from balances b
-        where account_id = $1::text::uuid and date <= $2 and date > $3 and date >= $4
+        where account_id = $1 and date <= $2 and date > $3 and date >= $4
           and not exists (
-            select 1 from holdings h
-            where h.account_id = b.account_id and h.date = b.date and h.reported_by_bank
+            select 1 from bank_holdings h
+            where h.account_id = b.account_id and h.date = b.date
           )
         order by date desc
         limit 1
@@ -104,8 +98,10 @@ defmodule Sense.AccountHistory do
       holdings =
         Repo.rows!(
           """
-          select security_id::text, date, qty as quantity
-          from holdings where account_id = $1::text::uuid and date = $2
+          select security_id, $2::date as date, quantity, average_cost,
+                 lower(held_during) as held_since
+          from positions
+          where account_id = $1 and held_during @> $2::date
           """,
           [account.id, balance.date]
         )
@@ -131,18 +127,19 @@ defmodule Sense.AccountHistory do
       )
 
     %{
-      first_date: known_day && known_day.date,
+      known_day: known_day,
       holdings: holdings,
       balances: daily_balances(account, known_day, holdings, today)
     }
   end
 
   defp store(account_id, history, today) do
-    store_holdings(account_id, history.holdings, history.first_date)
-    store_balances(account_id, history.balances, history.first_date)
+    first_date = history.known_day && history.known_day.date
+    store_positions(account_id, positions(history, today), first_date)
+    store_balances(account_id, history.balances, first_date)
     store_current_balance_of_manual_account(account_id, List.last(history.balances))
 
-    Repo.query!("update accounts set history_valid_until = $2 where id = $1::text::uuid", [
+    Repo.query!("update accounts set history_valid_until = $2 where id = $1", [
       account_id,
       today
     ])
@@ -193,54 +190,65 @@ defmodule Sense.AccountHistory do
     Map.update(values, holding.date, holding.amount, &Decimal.add(&1, holding.amount))
   end
 
-  defp store_holdings(account_id, holdings, first_date) do
+  # A position held on the known day began earlier, and one held today has no end.
+  defp positions(history, today) do
+    held_since =
+      if history.known_day,
+        do: Map.new(history.known_day.holdings, &{{&1.security_id, &1.date}, &1.held_since}),
+        else: %{}
+
+    for position <- HoldingCalculation.positions(history.holdings) do
+      %{
+        position
+        | first_day:
+            Map.get(held_since, {position.security_id, position.first_day}, position.first_day),
+          last_day: if(position.last_day != today, do: position.last_day)
+      }
+    end
+  end
+
+  # Ranges can't overlap, so the old ones are deleted in a statement of their own.
+  defp store_positions(account_id, positions, first_date) do
+    calculated = """
+    select security_id, daterange(first_day, last_day, '[]') as held_during, quantity, average_cost
+    from unnest($2::uuid[], $3::date[], $4::date[], $5::numeric[], $6::numeric[])
+      as row (security_id, first_day, last_day, quantity, average_cost)
+    """
+
+    values = [
+      account_id,
+      Enum.map(positions, & &1.security_id),
+      Enum.map(positions, & &1.first_day),
+      Enum.map(positions, & &1.last_day),
+      Enum.map(positions, & &1.quantity),
+      Enum.map(positions, & &1.average_cost)
+    ]
+
     Repo.query!(
       """
-      with calculated as (
-        select * from unnest(
-          $2::text[]::uuid[], $3::date[], $4::numeric[], $5::numeric[], $6::numeric[], $7::numeric[]
-        ) as row (security_id, date, qty, price, amount, cost_basis)
-      ),
-      removed as (
-        delete from holdings h
-        where h.account_id = $1::text::uuid
-          and not h.reported_by_bank
-          and ($8::date is null or h.date >= $8)
-          and not exists (
-            select 1 from calculated c where c.security_id = h.security_id and c.date = h.date
-          )
-      )
-      insert into holdings (
-        account_id, security_id, date, qty, price, amount,
-        cost_basis, cost_basis_source, created_at, updated_at
-      )
-      select $1::text::uuid, security_id, date, qty, price, amount,
-             cost_basis, case when cost_basis is not null then 'calculated'::cost_basis_source end, now(), now()
-      from calculated
-      on conflict (account_id, security_id, date) do update
-      set qty = excluded.qty,
-          price = excluded.price,
-          amount = excluded.amount,
-          cost_basis = excluded.cost_basis,
-          cost_basis_source = case
-            when holdings.reported_by_bank and holdings.cost_basis_source = 'provider'
-              then 'provider'
-            else excluded.cost_basis_source
-          end,
-          updated_at = now()
-      where (holdings.qty, holdings.price, holdings.amount, holdings.cost_basis)
-        is distinct from (excluded.qty, excluded.price, excluded.amount, excluded.cost_basis)
+      delete from positions p
+      where p.account_id = $1
+        and p.held_during && daterange($7, null)
+        and not exists (
+          select 1 from (#{calculated}) c
+          where (c.security_id, c.held_during, c.quantity, c.average_cost)
+            is not distinct from (p.security_id, p.held_during, p.quantity, p.average_cost)
+        )
       """,
-      [
-        account_id,
-        Enum.map(holdings, & &1.security_id),
-        Enum.map(holdings, & &1.date),
-        Enum.map(holdings, & &1.quantity),
-        Enum.map(holdings, & &1.price),
-        Enum.map(holdings, & &1.amount),
-        Enum.map(holdings, & &1.average_cost),
-        first_date
-      ]
+      values ++ [first_date]
+    )
+
+    Repo.query!(
+      """
+      insert into positions (account_id, security_id, held_during, quantity, average_cost)
+      select $1, c.security_id, c.held_during, c.quantity, c.average_cost
+      from (#{calculated}) c
+      where not exists (
+        select 1 from positions p
+        where p.account_id = $1 and p.security_id = c.security_id and p.held_during = c.held_during
+      )
+      """,
+      values
     )
   end
 
@@ -252,15 +260,15 @@ defmodule Sense.AccountHistory do
       ),
       removed as (
         delete from balances b
-        where b.account_id = $1::text::uuid
+        where b.account_id = $1
           and ($5::date is null or b.date >= $5)
           and not exists (select 1 from calculated c where c.date = b.date)
       )
-      insert into balances (account_id, date, balance, cash_balance, created_at, updated_at)
-      select $1::text::uuid, date, balance, cash, now(), now()
+      insert into balances (account_id, date, balance, cash_balance)
+      select $1, date, balance, cash
       from calculated
       on conflict (account_id, date) do update
-      set balance = excluded.balance, cash_balance = excluded.cash_balance, updated_at = now()
+      set balance = excluded.balance, cash_balance = excluded.cash_balance
       where (balances.balance, balances.cash_balance)
         is distinct from (excluded.balance, excluded.cash_balance)
       """,
@@ -280,8 +288,8 @@ defmodule Sense.AccountHistory do
       """
       update accounts a
       set balance = $2, cash_balance = $3, updated_at = now()
-      where a.id = $1::text::uuid
-        and a.status = 'active'
+      where a.id = $1
+        and a.disabled_at is null
         and a.plaid_id is null
         and (a.balance, a.cash_balance) is distinct from ($2, $3)
       """,
@@ -295,13 +303,13 @@ defmodule Sense.AccountHistory do
         """
         with entries as (
           select date, pending, null::valuation_kind as valuation_kind
-          from transactions where account_id::text = $1
+          from transactions where account_id = $1
           union all
-          select date, false, null from trades where account_id::text = $1
+          select date, false, null from trades where account_id = $1
           union all
-          select date, false, kind from valuations where account_id::text = $1
+          select date, false, kind from valuations where account_id = $1
         )
-        select a.id::text, a.balance, a.classification,
+        select a.id, a.balance, a.classification,
                a.plaid_id is not null as linked,
                coalesce(min(e.date), $2) as first_entry_date,
                max(e.date) filter (where e.date <= $2 and not e.pending) as last_entry_date,
@@ -318,7 +326,7 @@ defmodule Sense.AccountHistory do
                ) as first_balance_date
         from accounts a
         left join entries e on true
-        where a.id::text = $1
+        where a.id = $1
         group by a.id
         """,
         [account_id, today]
@@ -330,9 +338,9 @@ defmodule Sense.AccountHistory do
   defp load_trades(account_id) do
     Repo.rows!(
       """
-      select security_id::text, date, qty as quantity, price, investment_activity_label as label
+      select security_id, date, qty as quantity, price, investment_activity_label as label
       from trades
-      where account_id = $1::text::uuid
+      where account_id = $1
       order by date, created_at, qty < 0, id
       """,
       [account_id]
@@ -342,10 +350,9 @@ defmodule Sense.AccountHistory do
   defp load_bank_holdings(account_id) do
     Repo.rows!(
       """
-      select security_id::text, date, qty as quantity, price, amount,
-             case when cost_basis_source = 'provider' then cost_basis end as average_cost
-      from holdings
-      where account_id = $1::text::uuid and reported_by_bank
+      select security_id, date, quantity, price, amount, average_cost
+      from bank_holdings
+      where account_id = $1
       order by date
       """,
       [account_id]
@@ -357,10 +364,10 @@ defmodule Sense.AccountHistory do
     """
     with held as (
       select security_id from trades
-      where account_id = $1::text::uuid
+      where account_id = $1
       union
-      select security_id from holdings
-      where account_id = $1::text::uuid and reported_by_bank
+      select security_id from bank_holdings
+      where account_id = $1
     ),
     needed as materialized (
       select security_id,
@@ -371,7 +378,7 @@ defmodule Sense.AccountHistory do
              ) as first_date
       from held
     )
-    select p.security_id::text, p.date, p.price
+    select p.security_id, p.date, p.price
     from needed
     join security_prices p on p.security_id = needed.security_id and p.date >= needed.first_date
     """
@@ -381,7 +388,7 @@ defmodule Sense.AccountHistory do
 
   defp load_stock_splits do
     """
-    select security_id::text, ex_date as date, numerator, denominator
+    select security_id, ex_date as date, numerator, denominator
     from security_splits
     order by ex_date
     """
@@ -397,7 +404,7 @@ defmodule Sense.AccountHistory do
     with moved as (
       select t.date, t.amount
       from transactions t
-      where t.account_id = $1::text::uuid
+      where t.account_id = $1
         and not t.pending
         and (not exists (select 1 from transactions part where part.split_from_id = t.id)
              or #{spread_over_dates_sql("t")})
@@ -406,7 +413,7 @@ defmodule Sense.AccountHistory do
           where original.id = t.split_from_id and #{spread_over_dates_sql("original")}
         )
       union all
-      select date, amount from trades where account_id = $1::text::uuid
+      select date, amount from trades where account_id = $1
     )
     select date, sum(amount) * case when $3::text = 'asset' then -1 else 1 end as change
     from moved
@@ -422,7 +429,7 @@ defmodule Sense.AccountHistory do
       """
       select date, balance, kind
       from valuations
-      where account_id = $1::text::uuid and date <= $2
+      where account_id = $1 and date <= $2
       """,
       [account_id, today]
     )

@@ -32,12 +32,12 @@ defmodule Sense.Categories do
   def list(user_id) do
     Repo.rows!(
       """
-      select c.id::text, c.name, c.color, c.parent_id::text, parent.name as parent_name,
+      select c.id, c.name, c.color, c.parent_id, parent.name as parent_name,
              concat_ws(' / ', parent.name, c.name) as full_name,
              (select count(*) from transactions t where t.category_id = c.id) as transaction_count
       from categories c
       left join categories parent on parent.id = c.parent_id
-      where c.user_id = $1::text::uuid
+      where c.user_id = $1
       order by lower(coalesce(parent.name, c.name)), parent.id is not null, lower(c.name)
       """,
       [user_id]
@@ -50,7 +50,7 @@ defmodule Sense.Categories do
 
     [%{count: count}] =
       Repo.rows!(
-        "select count(*) from categories where user_id = $1::text::uuid and id::text = any($2)",
+        "select count(*) from categories where user_id = $1 and id::text = any($2)",
         [user_id, ids]
       )
 
@@ -63,7 +63,7 @@ defmodule Sense.Categories do
     Repo.query!(
       """
       insert into categories (user_id, name, color)
-      select $1::text::uuid, name, color from unnest($2::text[], $3::text[]) as row (name, color)
+      select $1::uuid, name, color from unnest($2::text[], $3::text[]) as row (name, color)
       """,
       [user_id, names, colors]
     )
@@ -74,9 +74,9 @@ defmodule Sense.Categories do
     save(user_id, params, nil, fn name, color, parent_id ->
       Repo.query(
         """
-        insert into categories (user_id, name, color, parent_id, created_at, updated_at)
-        values ($1::text::uuid, $2, $3, $4::text::uuid, now(), now())
-        returning id::text
+        insert into categories (user_id, name, color, parent_id)
+        values ($1, $2, $3, $4)
+        returning id
         """,
         [user_id, name, color, parent_id]
       )
@@ -91,12 +91,7 @@ defmodule Sense.Categories do
     save(user_id, params, id, fn name, color, parent_id ->
       Repo.query(
         """
-        update categories
-        set name = case when id = $1::text::uuid then $2 else name end,
-            parent_id = case when id = $1::text::uuid then $4::text::uuid else parent_id end,
-            color = $3,
-            updated_at = now()
-        where id = $1::text::uuid or parent_id = $1::text::uuid
+        update categories set name = $2, color = $3, parent_id = $4 where id = $1
         """,
         [id, name, color, parent_id]
       )
@@ -176,7 +171,7 @@ defmodule Sense.Categories do
 
         true ->
           move_everything(id, replacement_id)
-          Repo.query!("delete from categories where id = $1::text::uuid", [id])
+          Repo.query!("delete from categories where id = $1", [id])
           {:ok, nil}
       end
     end)
@@ -218,7 +213,7 @@ defmodule Sense.Categories do
 
   defp used_by_rule?(id) do
     Repo.rows!(
-      "select 1 as found from rules where actions ->> 'set_transaction_category' = $1",
+      "select 1 as found from rules where set_category_id = $1",
       [id]
     ) != []
   end
@@ -228,43 +223,38 @@ defmodule Sense.Categories do
     if replacement_id do
       Repo.query!(
         """
-        insert into budget_categories (budget_id, category_id, budgeted_spending, created_at, updated_at)
-        select budget_id, $2::text::uuid, budgeted_spending, now(), now()
-        from budget_categories where category_id = $1::text::uuid
+        insert into budget_categories (budget_id, user_id, category_id, budgeted_spending)
+        select budget_id, user_id, $2, budgeted_spending
+        from budget_categories where category_id = $1
         on conflict (budget_id, category_id) do update
-        set budgeted_spending = budget_categories.budgeted_spending + excluded.budgeted_spending,
-            updated_at = now()
+        set budgeted_spending = budget_categories.budgeted_spending + excluded.budgeted_spending
         """,
         [id, replacement_id]
       )
 
       Repo.query!(
-        """
-        update rules
-        set actions = jsonb_set(actions, '{set_transaction_category}', to_jsonb($2::text)),
-            updated_at = now()
-        where actions ->> 'set_transaction_category' = $1
-        """,
+        "update rules set set_category_id = $2, updated_at = now() where set_category_id = $1",
         [id, replacement_id]
       )
     end
 
-    Repo.query!("delete from budget_categories where category_id = $1::text::uuid", [id])
+    Repo.query!("delete from budget_categories where category_id = $1", [id])
 
     Repo.query!(
-      "update transactions set category_id = $2::text::uuid, updated_at = now() where category_id = $1::text::uuid",
+      "update transactions set category_id = $2, updated_at = now() where category_id = $1",
       [id, replacement_id]
     )
 
     Repo.query!(
       """
       update categories c
-      set parent_id = (
-            select coalesce(r.parent_id, r.id) from categories r
-            where r.id = $2::text::uuid and coalesce(r.parent_id, r.id) not in (c.id, $1::text::uuid)
-          ),
-          updated_at = now()
-      where c.parent_id = $1::text::uuid
+      set parent_id = new_parent.id, color = coalesce(new_parent.color, c.color)
+      from categories subcategory
+      left join categories replacement on replacement.id = $2
+      left join categories new_parent
+        on new_parent.id = coalesce(replacement.parent_id, replacement.id)
+       and new_parent.id not in (subcategory.id, $1)
+      where subcategory.parent_id = $1 and c.id = subcategory.id
       """,
       [id, replacement_id]
     )

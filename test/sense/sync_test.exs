@@ -10,13 +10,13 @@ defmodule Sense.SyncTest do
       Repo.rows!("""
       insert into users (email, password_digest, timezone)
       values ('person@example.com', '', 'America/New_York')
-      returning id::text
+      returning id
       """)
 
     Repo.query!(
       """
       insert into plaid_items (user_id, name, plaid_id, access_token)
-      values ($1::text::uuid, 'Bank', 'bank', $2)
+      values ($1::uuid, 'Bank', 'bank', $2)
       """,
       [user.id, TokenEncryption.encrypt("secret token")]
     )
@@ -45,19 +45,22 @@ defmodule Sense.SyncTest do
         transaction("mistake", "savings", 5, Date.add(today, -3)),
         transaction("old", "savings", 11, Date.add(today, -10)),
         transaction("payment out", "checking", 300, today),
-        transaction("payment in", "card", -300, Date.add(today, -1))
+        transaction("payment in", "card", -300, Date.add(today, -1)),
+        transaction("moved out", "checking", 400, today, %{"pending" => true}),
+        transaction("moved in", "savings", -400, today)
       ]
     })
 
     assert Sync.run() == []
 
     assert %{"checking" => "1000", "card" => "90", "broker" => "550"} = balances()
-    assert [%{quantity: quantity}] = Repo.rows!("select distinct qty as quantity from holdings")
+    assert [%{quantity: quantity}] = Repo.rows!("select distinct quantity from positions")
     assert Decimal.equal?(quantity, 5)
 
     assert %{"payment out" => %{kind: "cc_payment"}, "payment in" => %{kind: "funds_movement"}} =
              transactions()
 
+    assert transactions()["moved in"].kind == "funds_movement"
     pending_id = transactions()["pending"].id
 
     Repo.query!("""
@@ -68,6 +71,9 @@ defmodule Sense.SyncTest do
     stub_plaid(accounts, "position 2", %{
       "added" => [
         transaction("posted", "card", 24, today, %{"pending_transaction_id" => "pending"}),
+        transaction("moved less", "checking", 390, today, %{
+          "pending_transaction_id" => "moved out"
+        }),
         transaction("late", "checking", 8, Date.add(today, -5))
       ],
       "modified" => [transaction("shop", "card", 70, today)],
@@ -85,6 +91,8 @@ defmodule Sense.SyncTest do
     assert saved["shop"].name == "My name"
     assert Decimal.equal?(saved["posted"].amount, 24)
     assert saved["posted"].id == pending_id
+    # The amounts of the two sides aren't the same anymore.
+    assert %{"moved less" => %{kind: "standard"}, "moved in" => %{kind: "standard"}} = saved
     refute Map.has_key?(saved, "pending")
     refute Map.has_key?(saved, "mistake")
     assert_received {:cursor, nil}
@@ -190,9 +198,9 @@ defmodule Sense.SyncTest do
   end
 
   defp history do
-    Repo.rows!("select account_id::text, date, balance, cash_balance from balances order by 1, 2") ++
+    Repo.rows!("select account_id, date, balance, cash_balance from balances order by 1, 2") ++
       Repo.rows!(
-        "select account_id::text, security_id::text, date, qty, amount from holdings order by 1, 2, 3"
+        "select account_id, security_id, held_during, quantity, average_cost from positions order by 1, 2, 3"
       )
   end
 
@@ -204,7 +212,7 @@ defmodule Sense.SyncTest do
 
   defp transactions do
     """
-    select id::text, external_id, name, amount, kind from transactions
+    select id, external_id, name, amount, kind from transactions
     """
     |> Repo.rows!()
     |> Map.new(&{&1.external_id, &1})

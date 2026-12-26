@@ -57,10 +57,9 @@ the banks for new transactions, gets holdings and prices, and updates balances,
 transfers and rules. It runs again five minutes later, because banks take a
 moment to answer.
 
-A sync only works on what changed. Code that changes an entry, bank holding or price
-calls `Sense.AccountHistory.changed_on/2`, and only the days from then on are calculated
-again. Rules run on new and changed transactions, or on all of them after a rule
-changed.
+A sync only works on what changed. When an entry, bank holding or price changes, database
+triggers lower `accounts.history_valid_until`, and only the days after it are calculated
+again. Rules run on new and changed transactions, or on all of them after a rule changed.
 
 Syncing is off unless `SYNC_ENABLED=true` is set. Turn it on in one place only. It
 needs `PLAID_CLIENT_ID` and `PLAID_SECRET`.

@@ -9,17 +9,24 @@ defmodule Sense.TransactionEditing do
   @transfer_kinds ~w(funds_movement cc_payment investment_contribution)
 
   def get(user_id, transaction_id) do
+    case Ecto.UUID.cast(transaction_id) do
+      {:ok, id} -> find(user_id, id)
+      :error -> nil
+    end
+  end
+
+  defp find(user_id, transaction_id) do
     """
-    select t.id::text, t.account_id::text, a.name as account_name, a.type as account_type,
-           t.name, t.date, t.amount, nullif(trim(t.notes), '') as notes, t.excluded, t.split_from_id::text,
-           t.category_id::text, c.name as category_name, c.color as category_color,
+    select t.id, t.account_id, a.name as account_name, a.type as account_type,
+           t.name, t.date, t.amount, nullif(trim(t.notes), '') as notes, t.excluded, t.split_from_id,
+           t.category_id, c.name as category_name, c.color as category_color,
            t.merchant_name, t.kind, t.created_at, t.updated_at,
            t.external_id is not null as from_bank, t.pending,
            exists (select 1 from transactions part where part.split_from_id = t.id) as split
     from transactions t
     join accounts a on a.id = t.account_id
     left join categories c on c.id = t.category_id
-    where a.user_id = $1::text::uuid and t.id::text = $2
+    where t.user_id = $1 and t.id = $2
     """
     |> Repo.rows!([user_id, transaction_id])
     |> List.first()
@@ -58,7 +65,7 @@ defmodule Sense.TransactionEditing do
       true ->
         Repo.transact(fn ->
           id = id_for_request(user_id, new.request_id)
-          if insert(id, new) == :inserted, do: after_insert(user_id, id, new)
+          if insert(user_id, id, new) == :inserted, do: after_insert(user_id, id, new)
           {:ok, get(user_id, id)}
         end)
     end
@@ -68,7 +75,7 @@ defmodule Sense.TransactionEditing do
 
   defp id_for_request(user_id, request_id), do: DerivedId.from([user_id, request_id])
 
-  defp insert(id, new) do
+  defp insert(user_id, id, new) do
     optional = Map.take(new, [:category_id, :merchant_name, :notes])
     entered = for {field, value} <- optional, value != nil, do: to_string(field)
 
@@ -76,9 +83,10 @@ defmodule Sense.TransactionEditing do
       Repo.query!(
         """
         insert into transactions (
-          id, account_id, name, date, amount, notes, category_id, merchant_name, edited_fields
+          id, account_id, name, date, amount, notes, category_id, merchant_name, edited_fields,
+          user_id
         )
-        values ($1::text::uuid, $2::text::uuid, $3, $4, $5, $6, $7::text::uuid, $8, $9)
+        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
         on conflict (id) do nothing
         """,
         [
@@ -90,7 +98,8 @@ defmodule Sense.TransactionEditing do
           blank_to_nil(new.notes),
           new.category_id,
           new.merchant_name,
-          Enum.sort(["amount", "date", "name" | entered])
+          ["amount", "date", "name" | entered],
+          user_id
         ]
       )
 
@@ -99,7 +108,7 @@ defmodule Sense.TransactionEditing do
 
   defp after_insert(user_id, id, new) do
     Rules.run(user_id, [id])
-    recalculate_history(user_id, new.account_id, new.date)
+    AccountHistory.bring_up_to_date(new.account_id, Today.date(user_id))
   end
 
   @doc """
@@ -119,11 +128,7 @@ defmodule Sense.TransactionEditing do
         save(transaction, changes)
 
         if Map.has_key?(changes, :date) or Map.has_key?(changes, :amount) do
-          recalculate_history(
-            user_id,
-            transaction.account_id,
-            Enum.min([transaction.date, changes[:date] || transaction.date], Date)
-          )
+          AccountHistory.bring_up_to_date(transaction.account_id, Today.date(user_id))
         end
 
         {:ok, get(user_id, transaction_id)}
@@ -146,16 +151,15 @@ defmodule Sense.TransactionEditing do
       Repo.query!(
         """
         update transactions t
-        set category_id = $2::text::uuid,
+        set category_id = $2,
             edited_fields = #{add_to_edited_fields_sql("'{category_id}'")},
             updated_at = now()
-        from accounts a
-        where t.id = any($1::text[]::uuid[])
-          and a.id = t.account_id and a.user_id = $3::text::uuid
-          and ($2::text is null
-               or exists (select 1 from categories c where c.id = $2::text::uuid and c.user_id = a.user_id))
+        where t.id = any($1)
+          and t.user_id = $3
+          and ($2::uuid is null
+               or exists (select 1 from categories c where c.id = $2 and c.user_id = t.user_id))
           and t.kind not in ('funds_movement', 'cc_payment')
-          and (t.category_id is distinct from $2::text::uuid
+          and (t.category_id is distinct from $2
                or 'category_id' <> all(t.edited_fields))
         """,
         [transaction_ids, category_id, user_id]
@@ -171,17 +175,12 @@ defmodule Sense.TransactionEditing do
 
       if deletable?(transaction) do
         delete_with_split_parts([transaction_id])
-        recalculate_history(user_id, transaction.account_id, transaction.date)
+        AccountHistory.bring_up_to_date(transaction.account_id, Today.date(user_id))
         {:ok, nil}
       else
         {:error, "This transaction can't be deleted."}
       end
     end)
-  end
-
-  defp recalculate_history(user_id, account_id, first_changed_date) do
-    AccountHistory.changed_on(account_id, first_changed_date)
-    AccountHistory.bring_up_to_date(account_id, Today.date(user_id))
   end
 
   @doc "For a transaction marked as a transfer whose other side isn't linked."
@@ -192,7 +191,7 @@ defmodule Sense.TransactionEditing do
       set kind = 'standard',
           edited_fields = #{add_to_edited_fields_sql("'{kind}'")},
           updated_at = now()
-      where t.id = $1::text::uuid
+      where t.id = $1
         and not exists (
           select 1 from transfers tr where t.id in (tr.inflow_transaction_id, tr.outflow_transaction_id)
         )
@@ -204,29 +203,16 @@ defmodule Sense.TransactionEditing do
   end
 
   @doc """
-  Deletes transactions and their split parts. The other side of a deleted transfer
-  becomes an ordinary transaction.
+  Deletes transactions and their split parts. A trigger makes the other side of a
+  deleted transfer an ordinary transaction.
   """
   def delete_with_split_parts(transaction_ids) do
-    Repo.query!(
-      """
-      update transactions other
-      set kind = 'standard', updated_at = now()
-      from transactions t
-      join transfers tr on t.id in (tr.inflow_transaction_id, tr.outflow_transaction_id)
-      where (t.id = any($1::text[]::uuid[]) or t.split_from_id = any($1::text[]::uuid[]))
-        and other.id in (tr.inflow_transaction_id, tr.outflow_transaction_id)
-        and other.id <> t.id
-      """,
-      [transaction_ids]
-    )
-
-    Repo.query!("delete from transactions where id = any($1::text[]::uuid[])", [transaction_ids])
+    Repo.query!("delete from transactions where id = any($1)", [transaction_ids])
   end
 
   def lock_transactions(transaction_ids) do
     Repo.query!(
-      "select 1 from transactions where id = any($1::text[]::uuid[]) order by id for update",
+      "select 1 from transactions where id = any($1) order by id for update",
       [
         transaction_ids
       ]
@@ -303,10 +289,10 @@ defmodule Sense.TransactionEditing do
       """
       update transactions
       set name = $2, date = $3, amount = $4, notes = $5, excluded = $6,
-          category_id = $7::text::uuid, kind = $8, merchant_name = $10, rules_checked_at = null,
+          category_id = $7, kind = $8, merchant_name = $10, rules_checked_at = null,
           edited_fields = #{add_to_edited_fields_sql("$9")},
           updated_at = now()
-      where id = $1::text::uuid
+      where id = $1
       """,
       [
         transaction.id,
@@ -324,6 +310,6 @@ defmodule Sense.TransactionEditing do
   end
 
   defp add_to_edited_fields_sql(fields) do
-    "array(select unnest(edited_fields) union select unnest(#{fields}::text[]) order by 1)"
+    "array(select unnest(edited_fields) union select unnest(#{fields}::transaction_field[]) order by 1)"
   end
 end

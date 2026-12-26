@@ -6,9 +6,9 @@ defmodule Sense.Banks do
   def list(user_id) do
     Repo.rows!(
       """
-      select id::text, name, status, updated_at
+      select id, name, status, updated_at
       from plaid_items
-      where user_id = $1::text::uuid
+      where user_id = $1
       order by name
       """,
       [user_id]
@@ -31,7 +31,7 @@ defmodule Sense.Banks do
     else
       {:error, "ITEM_LOGIN_REQUIRED" = code} ->
         Repo.query!(
-          "update plaid_items set status = 'requires_update' where id = $1::text::uuid",
+          "update plaid_items set status = 'requires_update' where id = $1",
           [
             bank_id
           ]
@@ -55,8 +55,8 @@ defmodule Sense.Banks do
            Plaid.exchange_public_token(public_token) do
       Repo.query!(
         """
-        insert into plaid_items (user_id, name, plaid_id, access_token, created_at, updated_at)
-        values ($1::text::uuid, $2, $3, $4, now(), now())
+        insert into plaid_items (user_id, name, plaid_id, access_token)
+        values ($1, $2, $3, $4)
         """,
         [user_id, name, plaid_id, TokenEncryption.encrypt(access_token)]
       )
@@ -69,7 +69,7 @@ defmodule Sense.Banks do
   # even when Plaid reports no newer update.
   def mark_as_reconnected(bank_id) do
     Repo.query!(
-      "update plaid_items set status = 'good', investments_updated_at = null where id = $1::text::uuid",
+      "update plaid_items set status = 'good', investments_updated_at = null where id = $1",
       [bank_id]
     )
   end
@@ -77,7 +77,7 @@ defmodule Sense.Banks do
   defp credentials(bank_id) do
     [bank] =
       Repo.rows!(
-        "select access_token, next_cursor, investments_updated_at from plaid_items where id = $1::text::uuid",
+        "select access_token, next_cursor, investments_updated_at from plaid_items where id = $1",
         [bank_id]
       )
 

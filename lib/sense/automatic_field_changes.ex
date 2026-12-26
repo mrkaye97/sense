@@ -25,7 +25,7 @@ defmodule Sense.AutomaticFieldChanges do
         """
         update transactions t
         set #{field} = new.value::#{sql_type}, #{set_by_sql} updated_at = now()
-        from unnest($1::text[]::uuid[], $2::text[]) as new (transaction_id, value)
+        from unnest($1::uuid[], $2::text[]) as new (transaction_id, value)
         where t.id = new.transaction_id
           and t.#{field} is distinct from new.value::#{sql_type}
           and '#{field}' <> all(t.edited_fields)
