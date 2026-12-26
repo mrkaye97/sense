@@ -55,7 +55,7 @@ defmodule Sense.MixProject do
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.3.1"},
       {:bandit, "~> 1.5"},
-      {:bcrypt_elixir, "~> 3.0"},
+      {:bcrypt_elixir, "~> 4.0"},
       {:nimble_csv, "~> 1.2"},
       {:oban, "~> 2.24"},
       {:req, "~> 0.7.5"}
