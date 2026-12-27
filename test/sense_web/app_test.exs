@@ -278,6 +278,43 @@ defmodule SenseWeb.AppTest do
     refute has_element?(page, "#card-credits", "$500.00")
   end
 
+  test "a card's rewards follow its rates up to a yearly limit, and redeeming them isn't counted again",
+       %{conn: conn, card: card, groceries: groceries} do
+    Repo.query!("delete from transactions where account_id = $1", [card])
+
+    for {name, amount, category_id} <- [
+          {"Supermarket", 150, groceries},
+          {"Supermarket returned", -20, groceries},
+          {"Air France", 100, nil},
+          {"Sashimi bar", 100, nil},
+          {"FOREIGN TRANSACTION FEE", 1000, nil},
+          {"YOUR CASH REWARD/REFUND IS", -70, nil}
+        ],
+        do: insert_transaction(card, name, amount, "standard", category_id)
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/accounts/#{card}")
+
+    page |> element("button", "Add reward rates") |> render_click()
+    for _ <- 1..2, do: page |> element("button", "Add a rate") |> render_click()
+
+    page
+    |> form("#card-rewards-form", %{
+      cents_per_point: "1",
+      rates: %{
+        "0" => %{rate: "6", category_id: groceries, yearly_limit: "100"},
+        "1" => %{rate: "5", names: "Air France, SAS"},
+        "2" => %{rate: "1"}
+      }
+    })
+    |> render_submit()
+
+    # 100 at 6, the 30 above the limit at 1, 100 at 5 and 100 at 1.
+    assert has_element?(page, "#rewards-earned", ~r/\$12\.30\s+1,230 points/)
+    assert page |> element("#card-credits tfoot") |> render() =~ "$12.30"
+    refute has_element?(page, "#card-credits", "$70.00")
+  end
+
   test "income leaves out refunds and is listed by source", %{conn: conn, checking: checking} do
     insert_transaction(checking, "Interest 0042", -7, "standard", nil)
     conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")

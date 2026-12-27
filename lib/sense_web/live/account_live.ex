@@ -4,7 +4,7 @@ defmodule SenseWeb.AccountLive do
   import SenseWeb.LineChart
 
   alias Sense.{Accounts, BalanceHistory, CardCredits, Categories, Today}
-  alias SenseWeb.{ManualAccountModal, PageNumber, Period, TransactionModal}
+  alias SenseWeb.{CardRewardsModal, ManualAccountModal, PageNumber, Period, TransactionModal}
 
   @page_size 100
   @membership_years 3
@@ -14,7 +14,8 @@ defmodule SenseWeb.AccountLive do
      assign(socket,
        categories: Categories.list(socket.assigns.user_id),
        editing_id: nil,
-       editing_account: false
+       editing_account: false,
+       editing_rewards: false
      )}
   end
 
@@ -31,6 +32,19 @@ defmodule SenseWeb.AccountLive do
 
   def handle_event("edit_account", _params, socket) do
     {:noreply, assign(socket, editing_account: true)}
+  end
+
+  def handle_event("edit_rewards", _params, socket) do
+    {:noreply, assign(socket, editing_rewards: true)}
+  end
+
+  def handle_info({CardRewardsModal, :closed}, socket) do
+    {:noreply, assign(socket, editing_rewards: false)}
+  end
+
+  def handle_info({CardRewardsModal, :saved}, socket) do
+    {:noreply,
+     socket |> assign(editing_rewards: false) |> load_account(socket.assigns.account.id)}
   end
 
   def handle_info({ManualAccountModal, :closed}, socket) do
@@ -148,10 +162,7 @@ defmodule SenseWeb.AccountLive do
         </table>
       </.section>
 
-      <.credits_and_annual_fee
-        :if={@card_credits && @card_credits.years != []}
-        card_credits={@card_credits}
-      />
+      <.card_value :if={@card_credits} card_credits={@card_credits} />
 
       <.section title="Activity" class="mt-9">
         <.entries_table entries={@entries} />
@@ -176,20 +187,34 @@ defmodule SenseWeb.AccountLive do
         user_id={@user_id}
         account={@account}
       />
+      <.live_component
+        :if={@editing_rewards}
+        module={CardRewardsModal}
+        id="card-rewards-modal"
+        user_id={@user_id}
+        account_id={@account.id}
+        terms={@card_credits.terms}
+        categories={@categories}
+      />
     </Layouts.app>
     """
   end
 
   attr :card_credits, :map, required: true
 
-  defp credits_and_annual_fee(assigns) do
+  defp card_value(assigns) do
     ~H"""
-    <.section title="Credits and annual fee" class="mt-9">
-      <div class="overflow-x-auto">
+    <.section title="Rewards, credits and annual fee" class="mt-9">
+      <:actions>
+        <button type="button" phx-click="edit_rewards" class="button-link">
+          {if @card_credits.terms, do: "Edit reward rates", else: "Add reward rates"}
+        </button>
+      </:actions>
+      <div :if={@card_credits.years != []} class="overflow-x-auto">
         <table id="card-credits" class="w-full">
           <thead>
             <tr class="text-muted">
-              <th class="pb-1 text-left font-normal">Credit</th>
+              <th class="pb-1 text-left font-normal"></th>
               <th
                 :for={year <- @card_credits.years}
                 class="pb-1 pl-4 text-right align-bottom font-normal sm:whitespace-nowrap"
@@ -199,6 +224,21 @@ defmodule SenseWeb.AccountLive do
             </tr>
           </thead>
           <tbody>
+            <tr :if={@card_credits.terms} id="rewards-earned">
+              <td class="py-1.5 align-top">
+                {if @card_credits.terms.cents_per_point, do: "Points earned", else: "Cash back earned"}
+                <span class="text-muted">(estimate)</span>
+              </td>
+              <td
+                :for={{points, value} <- Enum.zip(@card_credits.points, @card_credits.rewards)}
+                class="py-1.5 pl-4 text-right"
+              >
+                {money(value)}
+                <span :if={@card_credits.terms.cents_per_point} class="block text-muted">
+                  {points |> Decimal.round() |> Decimal.to_integer() |> whole_number()} points
+                </span>
+              </td>
+            </tr>
             <tr :for={credit <- @card_credits.credits}>
               <td class="py-1.5">{credit.name}</td>
               <td :for={amount <- credit.amounts} class="py-1.5 pl-4 text-right">
@@ -208,7 +248,9 @@ defmodule SenseWeb.AccountLive do
           </tbody>
           <tfoot>
             <tr class="border-t border-line">
-              <td class="py-1.5">All credits</td>
+              <td class="py-1.5">
+                {if @card_credits.terms, do: "Rewards and credits", else: "All credits"}
+              </td>
               <td :for={total <- @card_credits.totals} class="py-1.5 pl-4 text-right">
                 {money(total)}
               </td>
@@ -220,7 +262,9 @@ defmodule SenseWeb.AccountLive do
               </td>
             </tr>
             <tr>
-              <td class="py-1.5">Credits minus fee</td>
+              <td class="py-1.5">
+                {if @card_credits.terms, do: "Total minus fee", else: "Credits minus fee"}
+              </td>
               <td
                 :for={{year, total} <- Enum.zip(@card_credits.years, @card_credits.totals)}
                 class="py-1.5 pl-4 text-right"
@@ -231,16 +275,19 @@ defmodule SenseWeb.AccountLive do
           </tfoot>
         </table>
       </div>
-      <p class="mt-3 text-xs text-muted">
-        Counts money back whose name says credit, reimbursement or reward. Rename a transaction to add it or leave it out.
+      <p :if={@card_credits.years != []} class="mt-3 text-xs text-muted">
+        Credits are money back whose name says credit, reimbursement or reward. Rename a transaction to add it or leave it out.
+        <span :if={@card_credits.terms}>
+          Rewards are estimated from today's rates, without welcome bonuses. They count when they're earned, so redeeming them isn't counted again.
+        </span>
       </p>
     </.section>
     """
   end
 
-  defp membership_year_label(%{next_fee_date: nil, from: from}),
+  defp membership_year_label(%{until: nil, from: from}),
     do: "Since #{Calendar.strftime(from, "%b %Y")}"
 
-  defp membership_year_label(%{next_fee_date: next_fee_date, from: from}),
-    do: "#{Calendar.strftime(from, "%b %Y")} – #{Calendar.strftime(next_fee_date, "%b %Y")}"
+  defp membership_year_label(%{until: until, from: from}),
+    do: "#{Calendar.strftime(from, "%b %Y")} – #{Calendar.strftime(until, "%b %Y")}"
 end
