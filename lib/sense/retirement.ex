@@ -33,7 +33,8 @@ defmodule Sense.Retirement do
         """
         select id, user_id, mode, extract(year from retirement_date)::int as retirement_year,
                birth_year, end_age, safe_withdrawal_rate, expected_annual_return, savings_rate,
-               inflation_rate, return_volatility, success_target
+               inflation_rate, return_volatility, success_target,
+               income_after_retiring, income_after_retiring_until
         from retirement_plans
         where user_id = $1
         """,
@@ -99,6 +100,7 @@ defmodule Sense.Retirement do
     spending = Decimal.to_float(spending)
     yearly_paycheck_contributions = yearly_paycheck_contributions(plan, today)
     yearly_income_in_plan = yearly_income_in_plan(plan, streams, today)
+    yearly_spending_added_for_good = yearly_spending_added_for_good(plan, streams, today)
     all_yearly_income = income + yearly_paycheck_contributions + yearly_income_in_plan
 
     %{
@@ -109,7 +111,8 @@ defmodule Sense.Retirement do
       all_yearly_income: all_yearly_income,
       yearly_spending: spending,
       savings_rate: plan.savings_rate || share_saved(all_yearly_income, spending),
-      independence_number: spending / plan.safe_withdrawal_rate
+      yearly_spending_added_for_good: yearly_spending_added_for_good,
+      independence_number: (spending + yearly_spending_added_for_good) / plan.safe_withdrawal_rate
     }
   end
 
@@ -118,6 +121,14 @@ defmodule Sense.Retirement do
         today.year >= (stream.start_year || today.year),
         today.year <= (stream.end_year || today.year),
         reduce: 0.0 do
+      total -> total + simulation_stream(stream, plan.inflation_rate, today).amount
+    end
+  end
+
+  # Spending that ends, such as on children, isn't part of the financial independence
+  # number, which is what pays for spending forever.
+  defp yearly_spending_added_for_good(plan, streams, today) do
+    for %{kind: "expense", uncertain: false, end_year: nil} = stream <- streams, reduce: 0.0 do
       total -> total + simulation_stream(stream, plan.inflation_rate, today).amount
     end
   end
@@ -160,6 +171,7 @@ defmodule Sense.Retirement do
         end_age: plan.end_age,
         streams:
           living_costs(starting_point.yearly_spending) ++
+            income_after_retiring(plan) ++
             for(
               stream <- streams,
               not stream.uncertain,
@@ -220,10 +232,10 @@ defmodule Sense.Retirement do
   end
 
   @doc """
-  The earliest year in which retiring would have made the money last, worked out at the
-  end of each of the last quarters with today's settings and what was saved then.
+  The plan at the end of each of the last quarters, by date, with today's settings and what
+  was saved and spent then.
   """
-  def earliest_retirement_year_by_quarter(plan, streams, first_date, today) do
+  def simulation_plans_by_quarter(plan, streams, first_date, today) do
     this_quarter = %{today | month: Date.quarter_of_year(today) * 3 - 2, day: 1}
 
     dates =
@@ -236,8 +248,9 @@ defmodule Sense.Retirement do
 
     for date <- dates,
         start = starting_point(plan, streams, savings[date], date),
-        simulation_plan = simulation_plan(plan, streams, start, date) do
-      %{date: date, year: RetirementSimulation.earliest_retirement_year(simulation_plan)}
+        simulation_plan = simulation_plan(plan, streams, start, date),
+        into: %{} do
+      {date, simulation_plan}
     end
   end
 
@@ -245,17 +258,21 @@ defmodule Sense.Retirement do
     with {:ok, percentages} <- parse_percentages(params),
          {:ok, birth_year} <- parse_year(params["birth_year"]),
          {:ok, retirement_year} <- parse_year(params["retirement_year"]),
-         {:ok, end_age} <- parse_end_age(params["end_age"]) do
+         {:ok, end_age} <- parse_end_age(params["end_age"]),
+         {:ok, income_after_retiring} <- parse_optional_amount(params["income_after_retiring"]),
+         {:ok, income_until} <- parse_year(params["income_after_retiring_until"]) do
       Repo.transact(fn ->
         Repo.query!(
           """
           update retirement_plans
           set mode = $2, birth_year = $3, retirement_date = make_date($4::int, 1, 1), end_age = $5,
               safe_withdrawal_rate = $6, expected_annual_return = $7, savings_rate = $8,
-              inflation_rate = $9, return_volatility = $10, success_target = $11
+              inflation_rate = $9, return_volatility = $10, success_target = $11,
+              income_after_retiring = $12, income_after_retiring_until = $13
           where id = $1
           """,
-          [plan_id, params["mode"], birth_year, retirement_year, end_age | percentages]
+          [plan_id, params["mode"], birth_year, retirement_year, end_age] ++
+            percentages ++ [income_after_retiring, income_until]
         )
 
         choose_accounts(plan_id, params["account_ids"] || [])
@@ -359,7 +376,7 @@ defmodule Sense.Retirement do
 
     stream
     |> Map.take([:kind, :start_year, :end_year, :indexed])
-    |> Map.merge(%{amount: todays_amount, living_costs: false})
+    |> Map.merge(%{amount: todays_amount, only_in_retirement: false})
   end
 
   defp living_costs(yearly_spending) when yearly_spending > 0 do
@@ -370,12 +387,27 @@ defmodule Sense.Retirement do
         start_year: nil,
         end_year: nil,
         indexed: true,
-        living_costs: true
+        only_in_retirement: true
       }
     ]
   end
 
   defp living_costs(_yearly_spending), do: []
+
+  defp income_after_retiring(%{income_after_retiring: nil}), do: []
+
+  defp income_after_retiring(plan) do
+    [
+      %{
+        kind: "income",
+        amount: Decimal.to_float(plan.income_after_retiring),
+        start_year: nil,
+        end_year: plan.income_after_retiring_until,
+        indexed: true,
+        only_in_retirement: true
+      }
+    ]
+  end
 
   defp parse_percentages(params) do
     values = Enum.map(@percentages, &parse_percentage(&1, params[&1]))
@@ -412,6 +444,9 @@ defmodule Sense.Retirement do
       _ -> {:error, "Plan to an age between 50 and 120."}
     end
   end
+
+  defp parse_optional_amount(blank) when blank in [nil, ""], do: {:ok, nil}
+  defp parse_optional_amount(text), do: parse_positive_amount(text)
 
   defp parse_positive_amount(text) do
     with {:ok, amount} <- Sense.TransactionEditing.parse_amount(text) do

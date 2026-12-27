@@ -79,8 +79,8 @@ defmodule SenseWeb.RetirementLive do
       simulation_plan && RetirementSimulation.last_spending_year(simulation_plan)
 
     earliest_year =
-      if last_spending_year && plan.mode == "fire",
-        do: RetirementSimulation.earliest_retirement_year(simulation_plan)
+      if last_spending_year,
+        do: RetirementSimulation.earliest_retirement_year(simulation_plan, plan.success_target)
 
     # With no year that works, the forecast shows retiring as late as possible.
     retirement_year =
@@ -100,6 +100,7 @@ defmodule SenseWeb.RetirementLive do
       editing: nil,
       error: nil,
       missing: missing(plan, simulation_plan, last_spending_year, retirement_year),
+      earliest_year: earliest_year,
       retirement_year: retirement_year,
       simulation_plan: simulation_plan,
       months: last_twelve_months(plan.user_id, today),
@@ -113,11 +114,21 @@ defmodule SenseWeb.RetirementLive do
   defp assign_forecast(socket, simulation_plan, retirement_year) do
     %{plan: plan, start: start} = socket.assigns
 
+    first_date = BalanceHistory.first_date(plan.user_id) || simulation_plan.as_of
+
     plans_with_uncertain_entry =
       Retirement.simulation_plans_with_uncertain_entry(
         plan,
         socket.assigns.plan_streams,
         start,
+        simulation_plan.as_of
+      )
+
+    plans_by_quarter =
+      Retirement.simulation_plans_by_quarter(
+        plan,
+        socket.assigns.plan_streams,
+        first_date,
         simulation_plan.as_of
       )
 
@@ -127,20 +138,16 @@ defmodule SenseWeb.RetirementLive do
       yearly_income: start.all_yearly_income,
       savings_rate: start.savings_rate,
       target: plan.success_target,
-      plans_with_uncertain_entry: plans_with_uncertain_entry
+      compared_plans: Map.merge(plans_with_uncertain_entry, plans_by_quarter)
     }
 
     cached_chances = RetirementSimulation.cached_chances(inputs)
-    first_date = BalanceHistory.first_date(plan.user_id) || simulation_plan.as_of
 
     socket
     |> assign(
       years: RetirementSimulation.years(simulation_plan, retirement_year),
-      earliest_year: RetirementSimulation.earliest_retirement_year(simulation_plan),
-      earliest_year_with_uncertain_entry:
-        Map.new(plans_with_uncertain_entry, fn {id, plan} ->
-          {id, RetirementSimulation.earliest_retirement_year(plan)}
-        end),
+      years_if_never_retiring:
+        RetirementSimulation.years(simulation_plan, plan.birth_year + plan.end_age + 1),
       history:
         if(not Date.after?(Date.shift(first_date, year: 1), simulation_plan.as_of),
           do:
@@ -151,13 +158,7 @@ defmodule SenseWeb.RetirementLive do
               simulation_plan.as_of
             )
         ),
-      earliest_year_by_quarter:
-        Retirement.earliest_retirement_year_by_quarter(
-          plan,
-          socket.assigns.plan_streams,
-          first_date,
-          simulation_plan.as_of
-        ),
+      quarters: plans_by_quarter |> Map.keys() |> Enum.sort({:desc, Date}),
       returns_and_savings_rates: RetirementSimulation.returns_and_savings_rates(inputs),
       chances_are_current: cached_chances != nil
     )
@@ -194,21 +195,16 @@ defmodule SenseWeb.RetirementLive do
     end
   end
 
-  defp outcome(plan, years, retirement_year) do
-    run_out = Enum.find(years, & &1.runs_out)
+  defp outcome(%{mode: "fire"} = plan, _years, _retirement_year, nil),
+    do: "No retirement year has a #{share(plan.success_target)} chance to last to #{plan.end_age}"
 
-    case {plan.mode, run_out} do
-      {"fire", nil} ->
-        "You could retire in #{retirement_year}, at #{retirement_year - plan.birth_year}"
+  defp outcome(%{mode: "fire"} = plan, _years, retirement_year, _earliest_year),
+    do: "You could retire in #{year_and_age(retirement_year, plan)}"
 
-      {"fire", year} ->
-        "No retirement year lasts to #{plan.end_age}. The latest one runs out at #{year.age}"
-
-      {_, nil} ->
-        "Retiring in #{retirement_year}, the money lasts to #{plan.end_age}"
-
-      {_, year} ->
-        "Retiring in #{retirement_year}, the money runs out at #{year.age}"
+  defp outcome(plan, years, retirement_year, _earliest_year) do
+    case Enum.find(years, & &1.runs_out) do
+      nil -> "Retiring in #{retirement_year}, the money lasts to #{plan.end_age}"
+      year -> "Retiring in #{retirement_year}, the money runs out at #{year.age}"
     end
   end
 
@@ -230,6 +226,12 @@ defmodule SenseWeb.RetirementLive do
       |> Decimal.mult(100)
       |> Decimal.normalize()
       |> Decimal.to_string(:normal)
+
+  defp spending_parts(%{yearly_spending_added_for_good: added} = start) when added > 0,
+    do:
+      "(#{dollars(start.yearly_spending)} spent in the last 12 months + #{dollars(added)} below)"
+
+  defp spending_parts(start), do: "#{dollars(start.yearly_spending)} spent in the last 12 months"
 
   defp income_parts(start) do
     for {amount, source} <- [
@@ -265,7 +267,7 @@ defmodule SenseWeb.RetirementLive do
   def render(assigns) do
     ~H"""
     <Layouts.app current_page={:retirement}>
-      <.page_header title={@missing || outcome(@plan, @years, @retirement_year)}>
+      <.page_header title={@missing || outcome(@plan, @years, @retirement_year, @earliest_year)}>
         <:actions>
           <button type="button" phx-click="edit_settings" class="button">Settings</button>
         </:actions>
@@ -285,7 +287,7 @@ defmodule SenseWeb.RetirementLive do
           label="Financial independence number"
           value={dollars(@start.independence_number)}
         >
-          {"#{dollars(@start.yearly_spending)} spent in the last 12 months ÷ #{percent_value(@plan.safe_withdrawal_rate)}%"}
+          {spending_parts(@start)} ÷ {percent_value(@plan.safe_withdrawal_rate)}%
         </.figure>
         <.figure
           label="Savings rate"
@@ -312,9 +314,10 @@ defmodule SenseWeb.RetirementLive do
           :if={@start.independence_number > 0}
           title="Share of your financial independence number"
         >
+          <p class="mb-1 text-muted">If you keep working and saving like now.</p>
           <dl>
             <div
-              :for={{share, reached} <- milestones(@start, @years)}
+              :for={{share, reached} <- milestones(@start, @years_if_never_retiring)}
               class="flex justify-between py-1.5"
             >
               <dt>{share(share)}</dt>
@@ -344,14 +347,14 @@ defmodule SenseWeb.RetirementLive do
             returns_and_savings_rates={@returns_and_savings_rates}
             plan={@plan}
             retirement_year={@retirement_year}
+            earliest_year={@earliest_year}
             class={@chances.ok? && simulation_status(@chances, @chances_are_current) && "opacity-45"}
           />
         </.section>
         <.uncertain_entries
-          :if={@earliest_year_with_uncertain_entry != %{}}
+          :if={Enum.any?(@plan_streams, & &1.uncertain)}
           streams={Enum.filter(@plan_streams, & &1.uncertain)}
           earliest_year={@earliest_year}
-          earliest_year_with_uncertain_entry={@earliest_year_with_uncertain_entry}
           chances={@chances.result}
           plan={@plan}
         />
@@ -363,12 +366,14 @@ defmodule SenseWeb.RetirementLive do
         <.changed_spending
           spend_less={@spend_less}
           simulation_plan={@simulation_plan}
-          birth_year={@plan.birth_year}
+          earliest_year={@earliest_year}
+          plan={@plan}
         />
         <.earliest_year_by_quarter
-          :if={@earliest_year_by_quarter != []}
-          quarters={@earliest_year_by_quarter}
-          birth_year={@plan.birth_year}
+          :if={@quarters != []}
+          quarters={@quarters}
+          chances={@chances.result}
+          plan={@plan}
         />
       </div>
 
@@ -390,6 +395,18 @@ defmodule SenseWeb.RetirementLive do
             <span>Living costs</span>
             <span class="text-muted">What you spent in the last 12 months, once you retire</span>
             <span class="ml-auto">{dollars(@start.yearly_spending)}</span>
+          </li>
+          <li
+            :if={@plan.income_after_retiring}
+            id="income-after-retiring"
+            class="flex flex-wrap items-baseline gap-x-4 py-1.5"
+          >
+            <span>Work after retiring</span>
+            <span class="text-muted">
+              Income, from when you retire to {@plan.income_after_retiring_until || "end of plan"}
+            </span>
+            <span class="ml-auto">{dollars(@plan.income_after_retiring)}</span>
+            <button type="button" phx-click="edit_settings" class="button-link">Edit</button>
           </li>
           <li :for={stream <- @plan_streams}>
             <.stream_form
@@ -460,7 +477,6 @@ defmodule SenseWeb.RetirementLive do
 
   attr :streams, :list, required: true
   attr :earliest_year, :integer, required: true
-  attr :earliest_year_with_uncertain_entry, :map, required: true
   attr :chances, :map, required: true
   attr :plan, :map, required: true
 
@@ -475,9 +491,8 @@ defmodule SenseWeb.RetirementLive do
           <thead>
             <tr class="text-right text-muted">
               <th class="text-left font-normal">Added to the plan</th>
-              <th class="pl-3 font-normal">Earliest year</th>
               <th class="pl-3 font-normal">
-                Earliest with a {share(@plan.success_target)} chance
+                Earliest year with a {share(@plan.success_target)} chance
               </th>
             </tr>
           </thead>
@@ -485,12 +500,6 @@ defmodule SenseWeb.RetirementLive do
             <tr class="text-right">
               <td class="py-1.5 text-left">Nothing</td>
               <td class="whitespace-nowrap pl-3">{year_and_age(@earliest_year, @plan)}</td>
-              <td class="whitespace-nowrap pl-3">
-                <.simulated_year
-                  result={Map.fetch(@chances || %{}, :earliest_year_reaching_target)}
-                  plan={@plan}
-                />
-              </td>
             </tr>
             <tr :for={stream <- @streams} class="text-right">
               <td class="py-1.5 text-left">
@@ -498,18 +507,7 @@ defmodule SenseWeb.RetirementLive do
                 <span class="text-muted">{dollars(stream.annual_amount)}, {stream_years(stream)}</span>
               </td>
               <td class="whitespace-nowrap pl-3">
-                {year_and_age(@earliest_year_with_uncertain_entry[stream.id], @plan)}
-              </td>
-              <td class="whitespace-nowrap pl-3">
-                <.simulated_year
-                  result={
-                    Map.fetch(
-                      (@chances && @chances.earliest_year_reaching_target_with_uncertain_entry) || %{},
-                      stream.id
-                    )
-                  }
-                  plan={@plan}
-                />
+                <.simulated_year chances={@chances} key={stream.id} plan={@plan} />
               </td>
             </tr>
           </tbody>
@@ -519,14 +517,20 @@ defmodule SenseWeb.RetirementLive do
     """
   end
 
-  attr :result, :any,
-    required: true,
-    doc: "`{:ok, year | nil}`, or `:error` before it's simulated"
-
+  attr :chances, :map, required: true
+  attr :key, :any, required: true, doc: "one of the `compared_plans` that were simulated"
   attr :plan, :map, required: true
 
-  defp simulated_year(%{result: :error} = assigns), do: ~H|<.placeholder class="h-4 w-20" />|
-  defp simulated_year(assigns), do: ~H|{year_and_age(elem(@result, 1), @plan)}|
+  defp simulated_year(%{chances: chances, key: key} = assigns) do
+    case chances do
+      %{earliest_year_of_compared_plans: %{^key => year}} ->
+        assigns = assign(assigns, year: year)
+        ~H"{year_and_age(@year, @plan)}"
+
+      _ ->
+        ~H|<.placeholder class="h-4 w-20" />|
+    end
+  end
 
   defp year_and_age(nil, _plan), do: "None"
   defp year_and_age(year, plan), do: "#{year}, at #{year - plan.birth_year}"
@@ -649,10 +653,12 @@ defmodule SenseWeb.RetirementLive do
 
   attr :spend_less, :map, required: true
   attr :simulation_plan, :map, required: true
-  attr :birth_year, :integer, required: true
+  attr :earliest_year, :integer, required: true
+  attr :plan, :map, required: true
 
   defp changed_spending(assigns) do
-    %{simulation_plan: plan, spend_less: %{"amount" => text, "direction" => direction}} = assigns
+    %{simulation_plan: simulation_plan, spend_less: %{"amount" => text, "direction" => direction}} =
+      assigns
 
     monthly =
       case Sense.TransactionEditing.parse_amount(text) do
@@ -664,12 +670,10 @@ defmodule SenseWeb.RetirementLive do
 
     assigns =
       assign(assigns,
-        now: RetirementSimulation.earliest_retirement_year(plan),
         changed:
-          plan
+          simulation_plan
           |> RetirementSimulation.spend_less(yearly_amount)
-          |> RetirementSimulation.earliest_retirement_year(),
-        has_living_costs: Enum.any?(plan.streams, & &1.living_costs)
+          |> RetirementSimulation.earliest_retirement_year(assigns.plan.success_target)
       )
 
     ~H"""
@@ -695,20 +699,19 @@ defmodule SenseWeb.RetirementLive do
         a month
       </form>
       <p id="changed-retirement-year" class="mt-3 text-2xl">
-        {if @changed, do: "#{@changed}, at #{@changed - @birth_year}", else: "No year works"}
+        {if @changed, do: year_and_age(@changed, @plan), else: "No year works"}
       </p>
       <p class="text-muted">
-        {years_sooner(@now, @changed)}{if @has_living_costs,
-          do: " Living costs in retirement change by the same amount."}
+        {years_sooner(@earliest_year, @changed)} Living costs in retirement change by the same amount.
       </p>
     </.section>
     """
   end
 
-  defp years_sooner(nil, nil), do: "The money runs out either way."
+  defp years_sooner(nil, nil), do: "No year works either way."
   defp years_sooner(nil, _changed), do: "Without the change, no year works."
   defp years_sooner(now, nil), do: "Without the change, it's #{now}."
-  defp years_sooner(same, same), do: "The earliest year the money lasts stays the same."
+  defp years_sooner(same, same), do: "The year stays the same."
 
   defp years_sooner(now, changed) do
     years = abs(now - changed)
@@ -717,19 +720,20 @@ defmodule SenseWeb.RetirementLive do
   end
 
   attr :quarters, :list, required: true
-  attr :birth_year, :integer, required: true
+  attr :chances, :map, required: true
+  attr :plan, :map, required: true
 
   defp earliest_year_by_quarter(assigns) do
     ~H"""
     <.section title="How the earliest year has moved">
       <p class="mb-1 text-muted">
-        The earliest year the money lasts, with today's settings and your savings and spending then.
+        The earliest year with a {share(@plan.success_target)} chance, with today's settings and your savings and spending then.
       </p>
       <dl>
-        <div :for={quarter <- Enum.reverse(@quarters)} class="flex justify-between py-1.5">
-          <dt>{short_date(quarter.date)}</dt>
+        <div :for={date <- @quarters} class="flex justify-between py-1.5">
+          <dt>{short_date(date)}</dt>
           <dd class="text-muted">
-            {if quarter.year, do: "#{quarter.year}, at #{quarter.year - @birth_year}", else: "None"}
+            <.simulated_year chances={@chances} key={date} plan={@plan} />
           </dd>
         </div>
       </dl>
@@ -748,6 +752,7 @@ defmodule SenseWeb.RetirementLive do
   attr :returns_and_savings_rates, :list, required: true
   attr :plan, :map, required: true
   attr :retirement_year, :integer, required: true
+  attr :earliest_year, :integer, required: true
   attr :class, :any, default: nil
 
   defp chances(assigns) do
@@ -771,14 +776,9 @@ defmodule SenseWeb.RetirementLive do
           }
         />
         <.figure
+          :if={@plan.mode == "traditional"}
           label={"Earliest year with a #{share(@target)} chance"}
-          value={
-            case @chances do
-              nil -> placeholder(%{class: "h-5 w-32"})
-              %{earliest_year_reaching_target: nil} -> "None"
-              %{earliest_year_reaching_target: year} -> "#{year}, at #{year - @plan.birth_year}"
-            end
-          }
+          value={year_and_age(@earliest_year, @plan)}
         />
       </dl>
       <table class="self-start">
@@ -842,13 +842,31 @@ defmodule SenseWeb.RetirementLive do
         <label class="sm:col-span-2">
           <span class="block text-muted">Retire</span>
           <select name="mode" class="field w-full">
-            <option value="fire" selected={@plan.mode == "fire"}>As early as the money allows</option>
+            <option value="fire" selected={@plan.mode == "fire"}>
+              As soon as there's a {share(@plan.success_target)} chance the money lasts
+            </option>
             <option value="traditional" selected={@plan.mode == "traditional"}>
               In the year below
             </option>
           </select>
         </label>
         <.input label="Retirement year" name="retirement_year" value={@plan.retirement_year} />
+        <.input
+          label="Then keep earning, $ a year after tax"
+          name="income_after_retiring"
+          value={
+            @plan.income_after_retiring &&
+              Decimal.to_string(Decimal.normalize(@plan.income_after_retiring), :normal)
+          }
+          placeholder="Nothing"
+          class="sm:col-span-2"
+        />
+        <.input
+          label="Until the end of year"
+          name="income_after_retiring_until"
+          value={@plan.income_after_retiring_until}
+          placeholder="End of plan"
+        />
         <.input label="Year of birth" name="birth_year" value={@plan.birth_year} />
         <.input label="Plan to age" name="end_age" value={@plan.end_age} />
         <.input
@@ -962,10 +980,11 @@ defmodule SenseWeb.RetirementLive do
   attr :name, :string, required: true
   attr :value, :any, required: true
   attr :placeholder, :string, default: nil
+  attr :class, :string, default: nil
 
   defp input(assigns) do
     ~H"""
-    <label>
+    <label class={@class}>
       <span class="block text-muted">{@label}</span>
       <input name={@name} value={@value} placeholder={@placeholder} class="field w-full" />
     </label>

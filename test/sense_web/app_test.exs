@@ -260,16 +260,23 @@ defmodule SenseWeb.AppTest do
 
     render_async(page, 5000)
 
-    [without_inheritance, with_inheritance] =
-      for name <- ["Nothing", "Inheritance"] do
-        row = page |> element("#uncertain-entries tr", name) |> render()
-        for [year] <- Regex.scan(~r/(\d{4}), at/, row, capture: :all_but_first), do: year
-      end
+    earliest_year = fn row ->
+      html = page |> element("#uncertain-entries tr", row) |> render()
+      [_, year] = Regex.run(~r/(\d{4}), at/, html)
+      year
+    end
 
-    assert [earliest, earliest_with_target_chance] = without_inheritance
-    assert [earlier, earlier_with_target_chance] = with_inheritance
-    assert earlier < earliest
-    assert earlier_with_target_chance < earliest_with_target_chance
+    without_inheritance = earliest_year.("Nothing")
+    assert earliest_year.("Inheritance") < without_inheritance
+
+    page |> element("button", "Settings") |> render_click()
+
+    page
+    |> form("#retirement-settings", income_after_retiring: "20,000")
+    |> render_submit()
+
+    assert has_element?(page, "#income-after-retiring", "$20,000")
+    assert earliest_year.("Nothing") < without_inheritance
   end
 
   test "a category that the classifier chose is reviewed until a person confirms it", %{

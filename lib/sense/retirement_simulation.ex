@@ -5,7 +5,8 @@ defmodule Sense.RetirementSimulation do
 
   A plan is a map with `:as_of`, `:assets`, `:yearly_savings`, `:annual_return`,
   `:inflation`, `:volatility`, `:birth_year`, `:end_age` and `:streams`. A stream
-  is spending, income or a one-off amount, valued in today's money.
+  is spending, income or a one-off amount, valued in today's money. Some only count
+  from retirement on.
   """
 
   @paths 5_000
@@ -54,7 +55,7 @@ defmodule Sense.RetirementSimulation do
   def spend_less(plan, yearly_amount) do
     streams =
       for stream <- plan.streams do
-        if stream.living_costs,
+        if stream.only_in_retirement and stream.kind == "expense",
           do: %{stream | amount: max(stream.amount - yearly_amount, 0.0)},
           else: stream
       end
@@ -62,11 +63,10 @@ defmodule Sense.RetirementSimulation do
     %{plan | yearly_savings: plan.yearly_savings + yearly_amount, streams: streams}
   end
 
-  @doc "The first year in which retiring makes the money last, or nil."
-  def earliest_retirement_year(plan) do
-    Enum.find(possible_retirement_years(plan), fn year ->
-      not Enum.any?(years(plan, year), & &1.runs_out)
-    end)
+  @doc "The first year in which retiring has at least this chance that the money lasts, or nil."
+  def earliest_retirement_year(plan, target_chance) do
+    paths = random_returns(plan)
+    Enum.find(possible_retirement_years(plan), &(success_rate(plan, &1, paths) >= target_chance))
   end
 
   @doc "The last year with spending to pay for, or nil. Retiring later than that has no meaning."
@@ -117,10 +117,9 @@ defmodule Sense.RetirementSimulation do
       success: success_rate(plan, retirement_year, paths),
       worst_years_first:
         success_rate(plan, retirement_year, worst_years_first(plan, retirement_year, paths)),
-      earliest_year_reaching_target: earliest_year_reaching_target(plan, inputs.target, paths),
-      earliest_year_reaching_target_with_uncertain_entry:
-        Map.new(inputs.plans_with_uncertain_entry, fn {id, plan} ->
-          {id, earliest_year_reaching_target(plan, inputs.target, paths)}
+      earliest_year_of_compared_plans:
+        Map.new(inputs.compared_plans, fn {key, plan} ->
+          {key, earliest_retirement_year(plan, inputs.target)}
         end),
       by_return_and_savings:
         for {annual_return, savings_rates} <- returns_and_savings_rates(inputs) do
@@ -137,10 +136,6 @@ defmodule Sense.RetirementSimulation do
            end}
         end
     }
-  end
-
-  defp earliest_year_reaching_target(plan, target, paths) do
-    Enum.find(possible_retirement_years(plan), &(success_rate(plan, &1, paths) >= target))
   end
 
   @doc "The yearly returns that `chances/1` tries, each with the savings rates tried."
@@ -194,7 +189,7 @@ defmodule Sense.RetirementSimulation do
 
       streams =
         Enum.filter(plan.streams, fn stream ->
-          active_in?(stream, year) and (retired or not stream.living_costs)
+          active_in?(stream, year) and (retired or not stream.only_in_retirement)
         end)
 
       yearly =

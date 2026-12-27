@@ -19,7 +19,7 @@ defmodule Sense.RetirementSimulationTest do
         start_year: nil,
         end_year: nil,
         indexed: true,
-        living_costs: true
+        only_in_retirement: true
       },
       %{
         kind: "income",
@@ -27,7 +27,7 @@ defmodule Sense.RetirementSimulationTest do
         start_year: 2029,
         end_year: nil,
         indexed: false,
-        living_costs: false
+        only_in_retirement: false
       }
     ]
   }
@@ -50,7 +50,7 @@ defmodule Sense.RetirementSimulationTest do
              {2030, 0, false}
            ]
 
-    assert RetirementSimulation.earliest_retirement_year(@plan) == 2029
+    assert RetirementSimulation.earliest_retirement_year(@plan, 0.9) == 2029
   end
 
   test "savings between two year ends, and spending less until and after retirement" do
@@ -62,7 +62,7 @@ defmodule Sense.RetirementSimulationTest do
     # 100 + 80, then 160 a year, and living costs of 60.
     changed = RetirementSimulation.spend_less(@plan, 60.0)
     assert years(changed, 2027) |> Enum.take(2) == [{2026, 180, false}, {2027, 120, false}]
-    assert RetirementSimulation.earliest_retirement_year(changed) == 2028
+    assert RetirementSimulation.earliest_retirement_year(changed, 0.9) == 2028
   end
 
   test "returns and prices compound from today, and don't change what's worth the same" do
