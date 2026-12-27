@@ -3,6 +3,9 @@ defmodule Sense.Rules do
   Rules change transactions that match their conditions. They run in order. The
   first rule that matches a transaction decides a field, and later rules leave
   that field alone. Fields a person has edited are never changed.
+
+  After the rules, missing merchants are copied from nearly identical names, and
+  missing categories are guessed from earlier transactions.
   """
 
   alias Sense.{
@@ -37,9 +40,7 @@ defmodule Sense.Rules do
     :set_name,
     :set_investment_activity_label,
     :exclude,
-    :spread_over_year,
-    :fill_similar_merchants,
-    :classify_category
+    :spread_over_year
   ]
   @maximum_examples 5000
   @days_before_own_labels_count 90
@@ -74,18 +75,6 @@ defmodule Sense.Rules do
     do: %{type: type, operator: operator, value: value}
 
   def get(user_id, id), do: Enum.find(list(user_id), &(&1.id == id))
-
-  @doc "The two rules that can't be made on the Rules page."
-  def create_built_in_rules(user_id) do
-    Repo.query!(
-      """
-      insert into rules (user_id, active, position, fill_similar_merchants, classify_category)
-      values ($1::uuid, true, 1, true, false),
-             ($1::uuid, true, 2, false, true)
-      """,
-      [user_id]
-    )
-  end
 
   @doc """
   Creates a rule, or replaces the one with `rule.id`. The position is the rule's
@@ -183,7 +172,8 @@ defmodule Sense.Rules do
   defp valid_number?({%Decimal{coef: coefficient}, ""}) when is_integer(coefficient), do: true
   defp valid_number?(_), do: false
 
-  defp move(user_id, id, position) do
+  @doc "Puts the rule at this place in the list, starting at 1."
+  def move(user_id, id, position) do
     Repo.query!(
       """
       with others as (
@@ -197,7 +187,7 @@ defmodule Sense.Rules do
       )
       update rules set position = places.place, updated_at = now()
       from places
-      where places.id = rules.id and rules.position <> places.place
+      where places.id = rules.id and rules.user_id = $3 and rules.position <> places.place
       """,
       [id, position, user_id]
     )
@@ -217,12 +207,12 @@ defmodule Sense.Rules do
         [user_id]
       )
 
-    if changed == [], do: %{}, else: run(user_id, Enum.map(changed, & &1.id))
+    if changed == [], do: 0, else: run(user_id, Enum.map(changed, & &1.id))
   end
 
   @doc """
-  Runs all active rules, on the given transactions or on all of them. Returns how
-  many changes each rule made, keyed by rule id.
+  Runs all active rules, on the given transactions or on all of them. Returns the
+  number of changes.
   """
   def run(user_id, transaction_ids \\ nil) do
     {:ok, changes} =
@@ -248,22 +238,28 @@ defmodule Sense.Rules do
                 changed = apply_action(user_id, type, value, MapSet.to_list(undecided_ids))
 
                 decided =
-                  if type in [:fill_similar_merchants, :classify_category],
-                    do: decided,
-                    else:
-                      Map.update(decided, field, matching_ids, &MapSet.union(&1, matching_ids))
+                  Map.update(decided, field, matching_ids, &MapSet.union(&1, matching_ids))
 
                 {{rule, matching_ids, count + changed}, decided}
               end)
             end)
+
+          all_ids =
+            user_id
+            |> matching_transaction_ids(%{groups: []}, transaction_ids)
+            |> MapSet.to_list()
+
+          # The guess also looks at the merchant.
+          copied = copy_similar_merchants(user_id, all_ids)
+          guessed = guess_categories(user_id, all_ids)
 
           # The parts copy the original's name and category, so every rule has to
           # finish changing those first.
           changes =
             for {rule, matching_ids, count} <- results do
               if rule.actions[:spread_over_year],
-                do: {rule.id, count + spread_over_year(user_id, MapSet.to_list(matching_ids))},
-                else: {rule.id, count}
+                do: count + spread_over_year(user_id, MapSet.to_list(matching_ids)),
+                else: count
             end
 
           Repo.query!(
@@ -274,7 +270,7 @@ defmodule Sense.Rules do
             [user_id, transaction_ids]
           )
 
-          {:ok, Map.new(changes)}
+          {:ok, copied + guessed + Enum.sum(changes)}
         end,
         timeout: :timer.minutes(2)
       )
@@ -315,11 +311,9 @@ defmodule Sense.Rules do
   end
 
   defp field(:set_category_id), do: "category_id"
-  defp field(:classify_category), do: "category_id"
   defp field(:set_name), do: "name"
   defp field(:exclude), do: "excluded"
   defp field(:set_investment_activity_label), do: "investment_activity_label"
-  defp field(:fill_similar_merchants), do: "merchant_name"
 
   defp apply_action(_user_id, _type, _value, []), do: 0
 
@@ -359,7 +353,7 @@ defmodule Sense.Rules do
         Enum.map(ids, &{&1, "true"})
       )
 
-  defp apply_action(user_id, :fill_similar_merchants, _, ids) do
+  defp copy_similar_merchants(user_id, ids) do
     unknown =
       Repo.rows!(
         """
@@ -400,7 +394,7 @@ defmodule Sense.Rules do
     end
   end
 
-  defp apply_action(user_id, :classify_category, _, ids) do
+  defp guess_categories(user_id, ids) do
     uncategorized =
       Repo.rows!(
         """

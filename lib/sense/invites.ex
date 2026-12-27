@@ -1,7 +1,7 @@
 defmodule Sense.Invites do
   @moduledoc "Links that each let one new person make an account."
 
-  alias Sense.{Categories, Repo, Rules}
+  alias Sense.{Categories, Repo}
 
   @days_valid 7
   @minimum_password_length 12
@@ -45,7 +45,6 @@ defmodule Sense.Invites do
           with {:ok, timezone} <- use_up(id),
                {:ok, user} <- insert_user(email, password_digest, timezone) do
             Categories.create_starting_categories(user.id)
-            Rules.create_built_in_rules(user.id)
             {:ok, user}
           end
         end)

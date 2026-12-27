@@ -116,14 +116,18 @@ defmodule SenseWeb.RulesLive do
     {:noreply, load(socket)}
   end
 
+  def handle_event("move", %{"id" => id, "position" => position}, socket) do
+    Rules.move(socket.assigns.user_id, id, position)
+    {:noreply, load(socket)}
+  end
+
   def handle_event("delete", %{"id" => id}, socket) do
     Rules.delete(socket.assigns.user_id, id)
     {:noreply, socket |> assign(editing: nil) |> load()}
   end
 
   def handle_event("run", _params, socket) do
-    changes = Rules.run(socket.assigns.user_id)
-    {:noreply, assign(socket, message: "Made #{changes |> Map.values() |> Enum.sum()} changes.")}
+    {:noreply, assign(socket, message: "Made #{Rules.run(socket.assigns.user_id)} changes.")}
   end
 
   defp load(socket), do: assign(socket, rules: Rules.list(socket.assigns.user_id))
@@ -212,10 +216,6 @@ defmodule SenseWeb.RulesLive do
   defp in_order(nil), do: []
   defp in_order(indexed), do: Enum.sort_by(indexed, fn {index, _} -> String.to_integer(index) end)
 
-  defp built_in?(rule) do
-    Enum.any?([:fill_similar_merchants, :classify_category], &Map.has_key?(rule.actions, &1))
-  end
-
   defp condition_value_text(%{operator: operator}, _accounts)
        when operator in ["is_null", "is_not_null"],
        do: nil
@@ -237,12 +237,6 @@ defmodule SenseWeb.RulesLive do
   defp describe_action({:spread_over_year, _}), do: "Spread over the year"
   defp describe_action({:set_investment_activity_label, label}), do: "Label as #{label}"
 
-  defp describe_action({:fill_similar_merchants, _}),
-    do: "Copy the merchant of nearly identical names"
-
-  defp describe_action({:classify_category, _}),
-    do: "Guess the category from earlier transactions"
-
   def render(assigns) do
     ~H"""
     <Layouts.app current_page={:rules}>
@@ -255,6 +249,7 @@ defmodule SenseWeb.RulesLive do
       </.page_header>
       <p class="mb-5 text-muted">
         Rules run in this order. The first rule that matches a transaction decides. Your own edits are never changed.
+        A category that no rule sets is guessed from earlier transactions.
       </p>
       <div class={[row_columns(), "pb-1 text-muted max-sm:hidden"]} aria-hidden="true">
         <span></span>
@@ -262,25 +257,29 @@ defmodule SenseWeb.RulesLive do
         <span>Then</span>
         <span class="text-right">On</span>
       </div>
-      <ol>
+      <ol id="rules" phx-hook=".Reorder">
         <li
           :for={rule <- @rules}
-          class={[
-            row_columns(),
-            "min-h-10.5 py-1.5",
-            not built_in?(rule) && "clickable-row"
-          ]}
+          id={"rule-#{rule.id}"}
+          data-id={rule.id}
+          class={[row_columns(), "clickable-row min-h-10.5 py-1.5"]}
         >
-          <span class="text-muted max-sm:hidden">{rule.position}</span>
+          <span
+            id={"move-#{rule.id}"}
+            draggable="true"
+            role="button"
+            tabindex="0"
+            title="Drag to move, or use the arrow keys"
+            aria-label={"Move rule #{rule.position} with the up and down arrow keys"}
+            class="relative z-1 flex cursor-grab items-center gap-1.5 self-stretch text-muted hover:text-text max-sm:hidden"
+          ><span aria-hidden="true">⠿</span>{rule.position}</span>
           <div class={["min-w-0 wrap-anywhere", not rule.active && "opacity-50"]}>
             <button
-              :if={not built_in?(rule)}
               type="button"
               phx-click="edit"
               phx-value-id={rule.id}
               class="row-link text-left"
             ><.conditions groups={rule.groups} accounts={@accounts} /></button>
-            <span :if={built_in?(rule)} class="text-muted">All transactions</span>
           </div>
           <div class={["min-w-0 max-sm:col-start-1", not rule.active && "opacity-50"]}>
             <.changes actions={rule.actions} categories={@categories} />
@@ -296,13 +295,65 @@ defmodule SenseWeb.RulesLive do
           />
         </li>
       </ol>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".Reorder">
+        export default {
+          mounted() {
+            const place = row => [...this.el.children].indexOf(row) + 1
+            const move = (row, position, done) =>
+              this.pushEvent("move", {id: row.dataset.id, position}, done)
+            let dragged, originalPlace, originalNext
+
+            this.el.addEventListener("dragstart", event => {
+              if (!event.target.draggable) return
+              dragged = event.target.closest("li")
+              originalPlace = place(dragged)
+              originalNext = dragged.nextElementSibling
+              event.dataTransfer.effectAllowed = "move"
+              event.dataTransfer.setData("text/plain", "")
+              event.dataTransfer.setDragImage(dragged, 0, dragged.offsetHeight / 2)
+            })
+            // Without this, letting go right after a row moves under the pointer cancels the drop.
+            this.el.addEventListener("dragenter", event => {
+              if (dragged) event.preventDefault()
+            })
+            this.el.addEventListener("dragover", event => {
+              if (!dragged) return
+              event.preventDefault()
+              const row = event.target.closest("li")
+              if (!row || row === dragged) return
+              const {top, height} = row.getBoundingClientRect()
+              const next = event.clientY < top + height / 2 ? row : row.nextElementSibling
+              if (next !== dragged && next !== dragged.nextElementSibling) this.el.insertBefore(dragged, next)
+            })
+            this.el.addEventListener("drop", event => {
+              if (!dragged) return
+              event.preventDefault()
+              if (place(dragged) !== originalPlace) move(dragged, place(dragged))
+              dragged = null
+            })
+            this.el.addEventListener("dragend", () => {
+              if (dragged) this.el.insertBefore(dragged, originalNext)
+              dragged = null
+            })
+            this.el.addEventListener("keydown", event => {
+              const change = {ArrowUp: -1, ArrowDown: 1}[event.key]
+              if (!change || !event.target.draggable) return
+              event.preventDefault()
+              const row = event.target.closest("li")
+              const position = place(row) + change
+              if (position < 1 || position > this.el.children.length) return
+              move(row, position, () => document.getElementById(event.target.id).focus())
+            })
+          }
+        }
+      </script>
       <.rule_modal :if={@editing} {assigns} />
     </Layouts.app>
     """
   end
 
   defp row_columns do
-    "grid grid-cols-[minmax(0,1fr)_1.5rem] items-center gap-x-4 gap-y-1 sm:grid-cols-[1.5rem_minmax(0,3fr)_minmax(0,2fr)_1.5rem]"
+    "grid grid-cols-[minmax(0,1fr)_1.5rem] items-center gap-x-4 gap-y-1 sm:grid-cols-[3rem_minmax(0,3fr)_minmax(0,2fr)_1.5rem]"
   end
 
   attr :groups, :list, required: true

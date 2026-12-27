@@ -375,6 +375,40 @@ defmodule SenseWeb.AppTest do
     assert Splits.list_parts(fee) == []
   end
 
+  test "moving a rule above another lets it decide the category", %{
+    conn: conn,
+    card: card,
+    groceries: groceries
+  } do
+    [%{id: user_id}] = Repo.rows!("select id from users")
+    {:ok, gifts} = Categories.create(user_id, %{"name" => "Gifts", "color" => "#be123c"})
+    insert_transaction(card, "Toy shop", 20, "standard", nil)
+    toy_shop = transaction_id("Toy shop")
+
+    [_, toy_rule] =
+      for {name, category_id} <- [{"shop", groceries}, {"toy", gifts}] do
+        rule = %{
+          id: nil,
+          name: nil,
+          position: 2,
+          groups: [[%{type: "transaction_name", operator: "like", value: name}]],
+          actions: %{set_category_id: category_id}
+        }
+
+        {:ok, id} = Rules.save(user_id, rule)
+        id
+      end
+
+    Rules.run(user_id)
+    assert TransactionEditing.get(user_id, toy_shop).category_id == groceries
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/rules")
+    page |> element("#rules") |> render_hook("move", %{id: toy_rule, position: 1})
+    page |> element("button", "Run now") |> render_click()
+    assert TransactionEditing.get(user_id, toy_shop).category_id == gifts
+  end
+
   test "saving a category renames, adds, moves and removes its subcategories together", %{
     conn: conn,
     card: card,
