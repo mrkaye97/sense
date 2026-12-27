@@ -9,8 +9,12 @@ defmodule SenseWeb.AccountsLive do
   def mount(_params, _session, socket) do
     socket =
       socket
-      |> assign(page_title: "Accounts", error: nil, adding_by_hand: false)
-      |> assign(sync_enabled: Sync.enabled?())
+      |> assign(
+        page_title: "Accounts",
+        error: nil,
+        adding_by_hand: false,
+        editing_plaid_keys: false
+      )
       |> load()
 
     {:ok, socket}
@@ -20,6 +24,27 @@ defmodule SenseWeb.AccountsLive do
     {:ok, _} = Sync.start()
     {:noreply, load(socket)}
   end
+
+  def handle_event("edit_plaid_keys", _params, socket) do
+    {:noreply, assign(socket, editing_plaid_keys: true, plaid_keys_error: nil)}
+  end
+
+  def handle_event("close", _params, socket) do
+    {:noreply, assign(socket, editing_plaid_keys: false)}
+  end
+
+  def handle_event("save_plaid_keys", %{"client_id" => client_id, "secret" => secret}, socket) do
+    case Banks.save_plaid_keys(socket.assigns.user_id, client_id, secret) do
+      :ok ->
+        {:noreply, socket |> assign(editing_plaid_keys: false) |> load()}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, plaid_keys_error: plaid_keys_error(reason))}
+    end
+  end
+
+  def handle_event("add", _params, %{assigns: %{has_plaid_keys: false}} = socket),
+    do: handle_event("edit_plaid_keys", %{}, socket)
 
   def handle_event("add", _params, socket) do
     {:noreply, open_plaid(socket, Banks.link_token_to_add(socket.assigns.user_id), nil)}
@@ -61,6 +86,14 @@ defmodule SenseWeb.AccountsLive do
 
   def handle_info(:check_status, socket), do: {:noreply, load(socket)}
 
+  defp plaid_keys_error("INVALID_API_KEYS"),
+    do: "Plaid doesn't recognize this client ID and secret. Use the production secret."
+
+  defp plaid_keys_error("INVALID_ACCESS_TOKEN"),
+    do: "Your banks were connected with another Plaid account. Use the keys from that one."
+
+  defp plaid_keys_error(reason), do: "Plaid didn't accept these keys: #{reason}"
+
   defp find_bank(socket, id), do: %{} = Enum.find(socket.assigns.banks, &(&1.id == id))
 
   defp open_plaid(socket, {:ok, token}, bank_id) do
@@ -81,6 +114,7 @@ defmodule SenseWeb.AccountsLive do
 
     assign(socket,
       banks: banks,
+      has_plaid_keys: Banks.has_plaid_keys?(user_id),
       status: status,
       last_synced_at: banks |> Enum.map(& &1.updated_at) |> Enum.max(DateTime, fn -> nil end),
       institutions: institutions(banks, Accounts.list_open_accounts(user_id), status)
@@ -130,18 +164,19 @@ defmodule SenseWeb.AccountsLive do
           </span>
           <:actions>
             <button
-              :if={@sync_enabled}
               type="button"
               phx-click="sync"
               disabled={@status.running}
               class="button"
             >Sync now</button>
-            <button :if={@sync_enabled} type="button" phx-click="add" class="button">Add institution</button>
+            <button type="button" phx-click="add" class="button">Add institution</button>
+            <button :if={@has_plaid_keys} type="button" phx-click="edit_plaid_keys" class="button">Plaid keys</button>
             <button type="button" phx-click="add_by_hand" class="button">Add by hand</button>
           </:actions>
         </.page_header>
-        <p :if={not @sync_enabled} class="mb-3 text-muted">
-          Syncing is turned off in this copy of the app.
+        <p :if={not @has_plaid_keys} class="mb-3 text-muted">
+          <button type="button" phx-click="edit_plaid_keys" class="accent-link">Add your Plaid keys</button>
+          to connect banks and keep them up to date.
         </p>
         <.error_message message={@error} />
         <p :if={@institutions == []} class="text-muted">No accounts yet.</p>
@@ -158,7 +193,7 @@ defmodule SenseWeb.AccountsLive do
               <span :if={institution.problem == :sync_failed}>The latest sync failed.</span>
             </div>
             <button
-              :if={@sync_enabled and institution.problem == :sign_in_again}
+              :if={@has_plaid_keys and institution.problem == :sign_in_again}
               type="button"
               phx-click="reconnect"
               phx-value-id={institution.bank.id}
@@ -179,6 +214,35 @@ defmodule SenseWeb.AccountsLive do
           </table>
         </section>
       </div>
+      <.modal
+        :if={@editing_plaid_keys}
+        id="plaid-keys-modal"
+        title={if @has_plaid_keys, do: "Replace your Plaid keys", else: "Add your Plaid keys"}
+      >
+        <form id="plaid-keys-form" phx-submit="save_plaid_keys" class="space-y-4">
+          <p class="text-muted">
+            You'll find these in <a
+              href="https://dashboard.plaid.com/developers/keys"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="accent-link"
+            >Plaid's dashboard</a>. They're encrypted when they're saved, and never shown again.
+          </p>
+          <label class="block">
+            <span class="text-muted">Client ID</span>
+            <input name="client_id" required autofocus autocomplete="off" class="field w-full" />
+          </label>
+          <label class="block">
+            <span class="text-muted">Production secret</span>
+            <input type="password" name="secret" required autocomplete="off" class="field w-full" />
+          </label>
+          <.error_message message={@plaid_keys_error} />
+          <div class="flex justify-end gap-2">
+            <button type="button" phx-click="close" class="button">Cancel</button>
+            <button class="button-primary">Save</button>
+          </div>
+        </form>
+      </.modal>
       <.live_component
         :if={@adding_by_hand}
         module={ManualAccountModal}

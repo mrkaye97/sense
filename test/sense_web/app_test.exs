@@ -551,6 +551,77 @@ defmodule SenseWeb.AppTest do
              )
   end
 
+  test "people can sign up without an invite unless signups are turned off", %{conn: conn} do
+    allow_signups = &Application.put_env(:sense, :signups_allowed, &1)
+    allowed_before = Application.fetch_env!(:sense, :signups_allowed)
+    on_exit(fn -> allow_signups.(allowed_before) end)
+
+    sign_up = fn email, timezone ->
+      post(conn, ~p"/sign-up", email: email, password: "a long password", timezone: timezone)
+    end
+
+    allow_signups.(true)
+    assert conn |> get(~p"/sign-in") |> html_response(200) =~ "Create an account"
+    new_person = sign_up.("new@example.com", "America/Denver")
+    assert {:ok, _page, _html} = live(new_person, ~p"/")
+    assert redirected_to(sign_up.("unknown-timezone@example.com", "Nowhere")) == "/"
+
+    allow_signups.(false)
+    refute conn |> get(~p"/sign-in") |> html_response(200) =~ "Create an account"
+    assert conn |> get(~p"/sign-up") |> redirected_to() == "/sign-in"
+
+    assert "late@example.com" |> sign_up.("America/Denver") |> html_response(422) =~
+             "need an invite"
+
+    assert [
+             %{email: "new@example.com", timezone: "America/Denver"},
+             %{email: "unknown-timezone@example.com", timezone: "America/New_York"}
+           ] =
+             Repo.rows!(
+               "select email, timezone from users where email <> 'person@example.com' order by email"
+             )
+  end
+
+  test "each person saves their own Plaid keys, which are encrypted and never shown again", %{
+    conn: conn
+  } do
+    Req.Test.stub(Sense.Plaid, fn conn ->
+      case Plug.Conn.get_req_header(conn, "plaid-secret") do
+        ["right-secret"] ->
+          Req.Test.json(conn, %{"link_token" => "link"})
+
+        _ ->
+          conn
+          |> Plug.Conn.put_status(400)
+          |> Req.Test.json(%{"error_code" => "INVALID_API_KEYS"})
+      end
+    end)
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/accounts")
+    Req.Test.allow(Sense.Plaid, self(), page.pid)
+
+    save = fn secret ->
+      page |> element("button", "Add your Plaid keys") |> render_click()
+      page |> form("#plaid-keys-form", client_id: "my-client", secret: secret) |> render_submit()
+    end
+
+    assert save.("wrong-secret") =~ "Plaid doesn&#39;t recognize"
+    assert Repo.rows!("select * from plaid_keys") == []
+
+    save.("right-secret")
+    refute has_element?(page, "#plaid-keys-form")
+    [saved] = Repo.rows!("select encrypted_client_id, encrypted_secret from plaid_keys")
+    refute inspect(saved) =~ "my-client"
+    refute inspect(saved) =~ "right-secret"
+
+    {:ok, page, _html} = live(conn, ~p"/accounts")
+    html = page |> element("button", "Plaid keys") |> render_click()
+    assert html =~ "Replace your Plaid keys"
+    refute html =~ "my-client"
+    refute html =~ "right-secret"
+  end
+
   defp transaction_id(name) do
     [%{id: id}] = Repo.rows!("select id from transactions where name = $1", [name])
     id

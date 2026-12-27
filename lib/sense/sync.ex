@@ -26,12 +26,6 @@ defmodule Sense.Sync do
   @seconds_banks_need 300
 
   @doc """
-  Only one app may sync with Plaid at a time, because each app keeps its own
-  position in the bank's list of changes. That's why syncing is off by default.
-  """
-  def enabled?, do: Application.get_env(:sense, :sync_enabled, false)
-
-  @doc """
   Syncs now, and again a few minutes later with whatever the banks answered in the
   meantime.
   """
@@ -52,18 +46,14 @@ defmodule Sense.Sync do
 
   @impl true
   def perform(%{args: args}) do
-    if enabled?() do
-      if args["ask_banks"] do
-        ask_banks_for_new_transactions()
-        {:ok, _} = %{} |> new(schedule_in: @seconds_banks_need) |> Oban.insert()
-      end
+    if args["ask_banks"] do
+      ask_banks_for_new_transactions()
+      {:ok, _} = %{} |> new(schedule_in: @seconds_banks_need) |> Oban.insert()
+    end
 
-      case run() do
-        [] -> :ok
-        failures -> {:error, failures}
-      end
-    else
-      {:cancel, "Syncing is turned off"}
+    case run() do
+      [] -> :ok
+      failures -> {:error, failures}
     end
   end
 

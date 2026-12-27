@@ -1,13 +1,17 @@
 defmodule Sense.Invites do
-  @moduledoc "Links that each let one new person make an account."
+  @moduledoc "Makes accounts, either from a link that works for one person or without one."
 
   alias Sense.{Categories, Repo}
 
   @days_valid 7
   @minimum_password_length 12
+  @default_timezone "America/New_York"
 
   def days_valid, do: @days_valid
   def minimum_password_length, do: @minimum_password_length
+
+  @doc "Whether people can make an account without an invite."
+  def signups_allowed?, do: Application.fetch_env!(:sense, :signups_allowed)
 
   @doc "Returns the id that goes in the link."
   def create(user_id) do
@@ -28,7 +32,15 @@ defmodule Sense.Invites do
   Makes an account and uses up the invite. The new person starts in the time zone
   of whoever invited them.
   """
-  def accept(id, email, password) do
+  def accept(id, email, password), do: create_account(email, password, fn -> use_up(id) end)
+
+  def sign_up_without_invite(email, password, timezone) do
+    if signups_allowed?(),
+      do: create_account(email, password, fn -> {:ok, known_timezone(timezone)} end),
+      else: {:error, "You need an invite to make an account."}
+  end
+
+  defp create_account(email, password, get_timezone) do
     email = email |> String.trim() |> String.downcase()
 
     cond do
@@ -42,7 +54,7 @@ defmodule Sense.Invites do
         password_digest = Bcrypt.hash_pwd_salt(password)
 
         Repo.transact(fn ->
-          with {:ok, timezone} <- use_up(id),
+          with {:ok, timezone} <- get_timezone.(),
                {:ok, user} <- insert_user(email, password_digest, timezone) do
             Categories.create_starting_categories(user.id)
             {:ok, user}
@@ -63,6 +75,13 @@ defmodule Sense.Invites do
          ) do
       [%{timezone: timezone}] -> {:ok, timezone}
       [] -> {:error, "This invite link was already used or is too old."}
+    end
+  end
+
+  defp known_timezone(timezone) do
+    case Repo.rows!("select name from pg_timezone_names where name = $1", [timezone]) do
+      [%{name: name}] -> name
+      [] -> @default_timezone
     end
   end
 

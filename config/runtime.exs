@@ -6,23 +6,7 @@ end
 
 config :sense, SenseWeb.Endpoint, http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-# Turn this on in only one place.
-if System.get_env("SYNC_ENABLED") == "true" do
-  config :sense,
-    sync_enabled: true,
-    plaid: [
-      url: "https://production.plaid.com",
-      client_id: System.fetch_env!("PLAID_CLIENT_ID"),
-      secret: System.fetch_env!("PLAID_SECRET")
-    ]
-
-  config :sense, Oban,
-    plugins: [
-      {Oban.Plugins.Pruner, max_age: 7 * 24 * 60 * 60},
-      {Oban.Plugins.Lifeline, rescue_after: :timer.minutes(20)},
-      {Oban.Plugins.Cron, crontab: [{"0 */6 * * *", Sense.Sync, args: %{ask_banks: true}}]}
-    ]
-end
+config :sense, signups_allowed: System.get_env("SIGNUPS_ALLOWED", "true") == "true"
 
 if config_env() == :dev do
   # Reload browser tabs when matching files change.

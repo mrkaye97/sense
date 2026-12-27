@@ -19,6 +19,12 @@ config :sense, SenseWeb.Endpoint,
     ]
   ]
 
+# Other copies of the app only sync when someone asks for it.
+config :sense, Oban,
+  plugins: [
+    {Oban.Plugins.Cron, crontab: [{"0 */6 * * *", Sense.Sync, args: %{ask_banks: true}}]}
+  ]
+
 # Do not print debug messages in production
 config :logger, level: :info
 

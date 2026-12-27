@@ -1,5 +1,8 @@
 defmodule Sense.Plaid do
-  @moduledoc "Requests to Plaid's API."
+  @moduledoc """
+  Requests to Plaid's API. `keys` has a person's `client_id` and `secret`. A `connection`
+  also has the `access_token` of one bank, which only works with the keys it was made with.
+  """
 
   @days_of_history 730
   @page_size 500
@@ -11,20 +14,20 @@ defmodule Sense.Plaid do
   `cursor`. Investments are nil when the bank doesn't have them, and `:unchanged` when Plaid hasn't asked the bank for them again since
   `investments_updated_at`, the value a previous call returned.
   """
-  def fetch(access_token, cursor, investments_updated_at, today) do
+  def fetch(connection, cursor, investments_updated_at, today) do
     with {:ok, %{"accounts" => accounts, "item" => item}} <-
-           post("/accounts/get", %{access_token: access_token}),
+           post(connection, "/accounts/get", %{}),
          products = products(item),
          {:ok, transactions} <-
-           fetch_if("transactions" in products, fn -> transactions(access_token, cursor) end),
+           fetch_if("transactions" in products, fn -> transactions(connection, cursor) end),
          has_investments = "investments" in products and has_account?(accounts, "investment"),
          {:ok, latest_update} <-
-           fetch_if(has_investments, fn -> latest_investments_update(access_token) end),
+           fetch_if(has_investments, fn -> latest_investments_update(connection) end),
          {:ok, investments} <-
            fetch_if(has_investments, fn ->
              if latest_update != nil and latest_update == investments_updated_at,
                do: {:ok, :unchanged},
-               else: investments(access_token, today)
+               else: investments(connection, today)
            end) do
       {:ok,
        %{
@@ -40,15 +43,15 @@ defmodule Sense.Plaid do
   Asks Plaid to check the bank for new transactions now. It answers before that is
   done, so the result comes with a later `fetch/3`.
   """
-  def request_new_transactions(access_token) do
-    fetch_if(true, fn -> post("/transactions/refresh", %{access_token: access_token}) end)
+  def request_new_transactions(connection) do
+    fetch_if(true, fn -> post(connection, "/transactions/refresh", %{}) end)
   end
 
-  @doc "A token for Plaid's sign-in window. With an access token it repairs that connection."
-  def create_link_token(user_id, access_token \\ nil) do
+  @doc "A token for Plaid's sign-in window. With a connection instead of keys, it repairs that one."
+  def create_link_token(keys_or_connection, user_id) do
     products =
-      if access_token do
-        %{access_token: access_token}
+      if is_map_key(keys_or_connection, :access_token) do
+        %{}
       else
         %{
           products: ["transactions"],
@@ -65,12 +68,13 @@ defmodule Sense.Plaid do
         language: "en"
       })
 
-    with {:ok, response} <- post("/link/token/create", request), do: {:ok, response["link_token"]}
+    with {:ok, response} <- post(keys_or_connection, "/link/token/create", request),
+         do: {:ok, response["link_token"]}
   end
 
-  def exchange_public_token(public_token) do
+  def exchange_public_token(keys, public_token) do
     with {:ok, response} <-
-           post("/item/public_token/exchange", %{public_token: public_token}) do
+           post(keys, "/item/public_token/exchange", %{public_token: public_token}) do
       {:ok, %{access_token: response["access_token"], plaid_id: response["item_id"]}}
     end
   end
@@ -91,26 +95,25 @@ defmodule Sense.Plaid do
   end
 
   # Plaid asks for all pages again when the data changes between two pages.
-  defp transactions(access_token, cursor, restarts \\ 0) do
-    case transaction_pages(access_token, cursor, %{added: [], modified: [], removed: []}) do
+  defp transactions(connection, cursor, restarts \\ 0) do
+    case transaction_pages(connection, cursor, %{added: [], modified: [], removed: []}) do
       {:error, "TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION"}
       when restarts < @maximum_restarts ->
-        transactions(access_token, cursor, restarts + 1)
+        transactions(connection, cursor, restarts + 1)
 
       result ->
         result
     end
   end
 
-  defp transaction_pages(access_token, cursor, changes) do
+  defp transaction_pages(connection, cursor, changes) do
     request = %{
-      access_token: access_token,
       cursor: cursor,
       count: @page_size,
       options: %{include_original_description: true, days_requested: @days_of_history}
     }
 
-    with {:ok, page} <- post("/transactions/sync", request) do
+    with {:ok, page} <- post(connection, "/transactions/sync", request) do
       changes = %{
         added: changes.added ++ page["added"],
         modified: changes.modified ++ page["modified"],
@@ -118,23 +121,23 @@ defmodule Sense.Plaid do
       }
 
       if page["has_more"] do
-        transaction_pages(access_token, page["next_cursor"], changes)
+        transaction_pages(connection, page["next_cursor"], changes)
       else
         {:ok, Map.put(changes, :cursor, page["next_cursor"])}
       end
     end
   end
 
-  defp latest_investments_update(access_token) do
-    with {:ok, response} <- post("/item/get", %{access_token: access_token}) do
+  defp latest_investments_update(connection) do
+    with {:ok, response} <- post(connection, "/item/get", %{}) do
       {:ok, get_in(response, ["status", "investments", "last_successful_update"])}
     end
   end
 
-  defp investments(access_token, today) do
+  defp investments(connection, today) do
     with {:ok, %{"holdings" => holdings, "securities" => held}} <-
-           post("/investments/holdings/get", %{access_token: access_token}),
-         {:ok, transactions, traded} <- investment_transactions(access_token, today, [], []) do
+           post(connection, "/investments/holdings/get", %{}),
+         {:ok, transactions, traded} <- investment_transactions(connection, today, [], []) do
       {:ok,
        %{
          holdings: holdings,
@@ -144,15 +147,14 @@ defmodule Sense.Plaid do
     end
   end
 
-  defp investment_transactions(access_token, today, transactions, securities) do
+  defp investment_transactions(connection, today, transactions, securities) do
     request = %{
-      access_token: access_token,
       start_date: Date.add(today, -@days_of_history),
       end_date: today,
       options: %{count: @page_size, offset: length(transactions)}
     }
 
-    with {:ok, page} <- post("/investments/transactions/get", request) do
+    with {:ok, page} <- post(connection, "/investments/transactions/get", request) do
       transactions = transactions ++ page["investment_transactions"]
       securities = securities ++ page["securities"]
 
@@ -160,22 +162,22 @@ defmodule Sense.Plaid do
            length(transactions) >= page["total_investment_transactions"] do
         {:ok, transactions, securities}
       else
-        investment_transactions(access_token, today, transactions, securities)
+        investment_transactions(connection, today, transactions, securities)
       end
     end
   end
 
-  defp post(path, body) do
+  defp post(keys_or_connection, path, body) do
     options = Application.fetch_env!(:sense, :plaid)
 
     request =
       Req.new(
         base_url: options[:url],
         headers: [
-          {"plaid-client-id", options[:client_id]},
-          {"plaid-secret", options[:secret]}
+          {"plaid-client-id", keys_or_connection.client_id},
+          {"plaid-secret", keys_or_connection.secret}
         ],
-        json: body,
+        json: Map.merge(body, Map.take(keys_or_connection, [:access_token])),
         decoders: [json: &Jason.decode(&1, floats: :decimals)],
         receive_timeout: :timer.minutes(2),
         retry: :transient

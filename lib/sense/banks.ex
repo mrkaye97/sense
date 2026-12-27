@@ -1,5 +1,5 @@
 defmodule Sense.Banks do
-  @moduledoc "Bank connections at Plaid."
+  @moduledoc "Bank connections at Plaid, and the Plaid keys each person makes them with."
 
   alias Sense.{BankImport, Plaid, Repo, TokenEncryption}
 
@@ -15,18 +15,49 @@ defmodule Sense.Banks do
     )
   end
 
+  def has_plaid_keys?(user_id),
+    do: Repo.rows!("select 1 as found from plaid_keys where user_id = $1", [user_id]) != []
+
+  @doc """
+  Saves the keys if Plaid accepts them. When the person already has banks, the keys must
+  also work for those, because Plaid ties a bank to the account it was connected with.
+  """
+  def save_plaid_keys(user_id, client_id, secret) do
+    keys = %{client_id: String.trim(client_id), secret: String.trim(secret)}
+
+    with {:ok, _} <- Plaid.create_link_token(with_any_bank(keys, user_id), user_id) do
+      Repo.query!(
+        """
+        insert into plaid_keys (user_id, encrypted_client_id, encrypted_secret)
+        values ($1, $2, $3)
+        on conflict (user_id) do update
+        set encrypted_client_id = excluded.encrypted_client_id,
+            encrypted_secret = excluded.encrypted_secret
+        """,
+        [user_id, TokenEncryption.encrypt(keys.client_id), TokenEncryption.encrypt(keys.secret)]
+      )
+
+      :ok
+    end
+  end
+
+  defp with_any_bank(keys, user_id) do
+    case Repo.rows!("select access_token from plaid_items where user_id = $1 limit 1", [user_id]) do
+      [bank] -> Map.put(keys, :access_token, TokenEncryption.decrypt(bank.access_token))
+      [] -> keys
+    end
+  end
+
   def request_new_transactions(bank_id) do
-    Plaid.request_new_transactions(credentials(bank_id).access_token)
+    with {:ok, bank} <- connection(bank_id), do: Plaid.request_new_transactions(bank)
   end
 
   @doc "Gets the changes since the last sync and saves them."
   def sync(bank_id, today) do
-    bank = credentials(bank_id)
-    cursor = bank.next_cursor
-
-    with {:ok, fetched} <-
-           Plaid.fetch(bank.access_token, cursor, bank.investments_updated_at, today),
-         {:ok, _} <- BankImport.store(bank_id, cursor, fetched, today) do
+    with {:ok, bank} <- connection(bank_id),
+         {:ok, fetched} <-
+           Plaid.fetch(bank, bank.next_cursor, bank.investments_updated_at, today),
+         {:ok, _} <- BankImport.store(bank_id, bank.next_cursor, fetched, today) do
       :ok
     else
       {:error, "ITEM_LOGIN_REQUIRED" = code} ->
@@ -44,15 +75,18 @@ defmodule Sense.Banks do
     end
   end
 
-  def link_token_to_add(user_id), do: Plaid.create_link_token(user_id)
+  def link_token_to_add(user_id) do
+    with {:ok, keys} <- plaid_keys(user_id), do: Plaid.create_link_token(keys, user_id)
+  end
 
   def link_token_to_reconnect(user_id, bank_id) do
-    Plaid.create_link_token(user_id, credentials(bank_id).access_token)
+    with {:ok, bank} <- connection(bank_id), do: Plaid.create_link_token(bank, user_id)
   end
 
   def add(user_id, public_token, name) do
-    with {:ok, %{access_token: access_token, plaid_id: plaid_id}} <-
-           Plaid.exchange_public_token(public_token) do
+    with {:ok, keys} <- plaid_keys(user_id),
+         {:ok, %{access_token: access_token, plaid_id: plaid_id}} <-
+           Plaid.exchange_public_token(keys, public_token) do
       Repo.query!(
         """
         insert into plaid_items (user_id, name, plaid_id, access_token)
@@ -74,13 +108,36 @@ defmodule Sense.Banks do
     )
   end
 
-  defp credentials(bank_id) do
+  defp connection(bank_id) do
     [bank] =
       Repo.rows!(
-        "select access_token, next_cursor, investments_updated_at from plaid_items where id = $1",
+        """
+        select user_id, access_token, next_cursor, investments_updated_at
+        from plaid_items
+        where id = $1
+        """,
         [bank_id]
       )
 
-    %{bank | access_token: TokenEncryption.decrypt(bank.access_token)}
+    with {:ok, keys} <- plaid_keys(bank.user_id) do
+      {:ok, Map.merge(%{bank | access_token: TokenEncryption.decrypt(bank.access_token)}, keys)}
+    end
+  end
+
+  defp plaid_keys(user_id) do
+    case Repo.rows!(
+           "select encrypted_client_id, encrypted_secret from plaid_keys where user_id = $1",
+           [user_id]
+         ) do
+      [keys] ->
+        {:ok,
+         %{
+           client_id: TokenEncryption.decrypt(keys.encrypted_client_id),
+           secret: TokenEncryption.decrypt(keys.encrypted_secret)
+         }}
+
+      [] ->
+        {:error, "There are no Plaid keys yet."}
+    end
   end
 end

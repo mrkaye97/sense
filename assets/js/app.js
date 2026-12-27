@@ -40,6 +40,9 @@ document.body.addEventListener("phoenix.link.click", event => {
   confirmDialog.showModal()
 }, true)
 
+const timezoneInput = document.querySelector("input[name=timezone]")
+if (timezoneInput) timezoneInput.value = Intl.DateTimeFormat().resolvedOptions().timeZone
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 

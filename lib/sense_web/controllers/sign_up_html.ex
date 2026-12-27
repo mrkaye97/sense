@@ -8,8 +8,9 @@ defmodule SenseWeb.SignUpHTML do
     <main class="mx-auto mt-32 w-72">
       <h1 class="mb-4 text-2xl font-medium">Create your account</h1>
       <p :if={@error} role="alert" class="mb-3 text-negative">{@error}</p>
-      <form action={~p"/sign-up/#{@invite_id}"} method="post" class="space-y-3">
+      <form action={@action} method="post" class="space-y-3">
         <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+        <input type="hidden" name="timezone" />
         <label class="block">
           <span class="text-muted">Email</span>
           <input

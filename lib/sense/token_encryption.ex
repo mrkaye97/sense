@@ -1,5 +1,5 @@
 defmodule Sense.TokenEncryption do
-  @moduledoc "Encrypts Plaid access tokens with a key made from `SECRET_KEY_BASE`."
+  @moduledoc "Encrypts Plaid keys and access tokens with a key made from `SECRET_KEY_BASE`."
 
   @salt "plaid access token"
 
@@ -9,7 +9,7 @@ defmodule Sense.TokenEncryption do
     # Without a max age, Plug.Crypto refuses anything encrypted more than a day ago.
     case Plug.Crypto.decrypt(secret_key_base(), @salt, encrypted, max_age: :infinity) do
       {:ok, token} -> token
-      {:error, _} -> raise "The access token was encrypted with a different SECRET_KEY_BASE"
+      {:error, _} -> raise "This was encrypted with a different SECRET_KEY_BASE"
     end
   end
 

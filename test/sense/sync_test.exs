@@ -3,7 +3,7 @@ defmodule Sense.SyncTest do
 
   import ExUnit.CaptureLog
 
-  alias Sense.{AccountHistory, Repo, Sync, Today, TokenEncryption}
+  alias Sense.{AccountHistory, Banks, Repo, Sync, Today, TokenEncryption}
 
   setup do
     [user] =
@@ -20,6 +20,9 @@ defmodule Sense.SyncTest do
       """,
       [user.id, TokenEncryption.encrypt("secret token")]
     )
+
+    Req.Test.stub(Sense.Plaid, &Req.Test.json(&1, %{"link_token" => "link"}))
+    :ok = Banks.save_plaid_keys(user.id, "client", "secret")
 
     Req.Test.stub(Sense.MarketPrices, &Plug.Conn.send_resp(&1, 404, ""))
     %{today: Today.date(user.id), user_id: user.id}
@@ -174,6 +177,8 @@ defmodule Sense.SyncTest do
 
           "/transactions/sync" ->
             assert conn.body_params["access_token"] == "secret token"
+            assert Plug.Conn.get_req_header(conn, "plaid-client-id") == ["client"]
+            assert Plug.Conn.get_req_header(conn, "plaid-secret") == ["secret"]
             send(test, {:cursor, conn.body_params["cursor"]})
 
             Map.merge(

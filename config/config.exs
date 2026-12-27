@@ -23,6 +23,7 @@ config :sense, Oban,
     {Oban.Plugins.Lifeline, rescue_after: :timer.minutes(20)}
   ]
 
+config :sense, :plaid, url: "https://production.plaid.com"
 config :sense, :market_prices, []
 
 # Configure the endpoint
@@ -70,6 +71,8 @@ config :logger, :default_formatter,
 
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
+
+config :phoenix, :filter_parameters, ["password", "secret", "client_id", "token"]
 
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
