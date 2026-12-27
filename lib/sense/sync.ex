@@ -9,7 +9,17 @@ defmodule Sense.Sync do
     max_attempts: 1,
     unique: [period: :infinity, states: [:available, :scheduled, :executing]]
 
-  alias Sense.{AccountHistory, Banks, MarketPrices, Repo, Rules, SignIn, Today, Transfers}
+  alias Sense.{
+    AccountHistory,
+    Banks,
+    ManualAccounts,
+    MarketPrices,
+    Repo,
+    Rules,
+    SignIn,
+    Today,
+    Transfers
+  }
 
   require Logger
 
@@ -74,6 +84,7 @@ defmodule Sense.Sync do
 
     if users != [], do: users |> Enum.map(& &1.today) |> Enum.max(Date) |> MarketPrices.update()
 
+    Enum.each(users, &ManualAccounts.add_paycheck_contributions(&1.id, &1.today))
     Enum.each(users, &AccountHistory.bring_all_up_to_date(&1.id, &1.today))
     {:ok, _} = Transfers.link_matching()
     Enum.each(users, &Rules.run_on_changed_transactions(&1.id))

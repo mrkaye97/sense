@@ -2,13 +2,14 @@ defmodule SenseWeb.AccountsLive do
   use SenseWeb, :live_view
 
   alias Sense.{Accounts, Banks, Sync}
+  alias SenseWeb.ManualAccountModal
 
   @check_every_ms 2000
 
   def mount(_params, _session, socket) do
     socket =
       socket
-      |> assign(page_title: "Accounts", error: nil)
+      |> assign(page_title: "Accounts", error: nil, adding_by_hand: false)
       |> assign(sync_enabled: Sync.enabled?())
       |> load()
 
@@ -44,6 +45,18 @@ defmodule SenseWeb.AccountsLive do
     bank = find_bank(socket, bank_id)
     Banks.mark_as_reconnected(bank.id)
     handle_event("sync", %{}, socket)
+  end
+
+  def handle_event("add_by_hand", _params, socket) do
+    {:noreply, assign(socket, adding_by_hand: true)}
+  end
+
+  def handle_info({ManualAccountModal, :closed}, socket) do
+    {:noreply, assign(socket, adding_by_hand: false)}
+  end
+
+  def handle_info({ManualAccountModal, {:saved, _id}}, socket) do
+    {:noreply, socket |> assign(adding_by_hand: false) |> load()}
   end
 
   def handle_info(:check_status, socket), do: {:noreply, load(socket)}
@@ -124,6 +137,7 @@ defmodule SenseWeb.AccountsLive do
               class="button"
             >Sync now</button>
             <button :if={@sync_enabled} type="button" phx-click="add" class="button">Add institution</button>
+            <button type="button" phx-click="add_by_hand" class="button">Add by hand</button>
           </:actions>
         </.page_header>
         <p :if={not @sync_enabled} class="mb-3 text-muted">
@@ -165,6 +179,13 @@ defmodule SenseWeb.AccountsLive do
           </table>
         </section>
       </div>
+      <.live_component
+        :if={@adding_by_hand}
+        module={ManualAccountModal}
+        id="manual-account-modal"
+        user_id={@user_id}
+        account={nil}
+      />
       <script :type={Phoenix.LiveView.ColocatedHook} name=".LocalTime">
         export default {
           mounted() {

@@ -3,7 +3,7 @@ defmodule Sense.Accounts do
 
   @account_columns """
   a.id, a.name, a.type, a.subtype, a.classification, a.institution_name,
-  a.balance, a.cash_balance, a.plaid_item_id as bank_id,
+  a.balance, a.cash_balance, a.paycheck_contribution, a.plaid_item_id as bank_id,
   case when a.disabled_at is null then 'active' else 'disabled' end as status,
   a.created_at, a.updated_at
   """

@@ -5,6 +5,19 @@ defmodule Sense.Retirement do
 
   @percentages ~w(safe_withdrawal_rate expected_annual_return savings_rate inflation_rate return_volatility success_target)
 
+  # A SQL condition on the accounts alias `a`, with the plan's id as $1.
+  @drawn_on_by_plan """
+  (
+    a.id in (select account_id from retirement_plan_accounts where retirement_plan_id = $1)
+    or not exists (
+      select 1
+      from retirement_plan_accounts chosen
+      join accounts chosen_account on chosen_account.id = chosen.account_id
+      where chosen.retirement_plan_id = $1 and chosen_account.disabled_at is null
+    )
+  )
+  """
+
   def get_plan(user_id) do
     Repo.query!(
       """
@@ -89,8 +102,28 @@ defmodule Sense.Retirement do
       yearly_income: income,
       yearly_spending: spending,
       savings_rate: plan.savings_rate || share_saved(income, spending),
+      yearly_paycheck_contributions: yearly_paycheck_contributions(plan, today),
       independence_number: spending / plan.safe_withdrawal_rate
     }
+  end
+
+  # These never reach a bank account, so they aren't part of the income that the savings
+  # rate applies to. Before its first balance, an account wasn't paid into yet.
+  defp yearly_paycheck_contributions(plan, today) do
+    [%{total: total}] =
+      Repo.rows!(
+        """
+        select coalesce(sum(a.paycheck_contribution) * 24, 0)::float as total
+        from accounts a
+        where a.user_id = $2
+          and a.disabled_at is null
+          and exists (select 1 from valuations v where v.account_id = a.id and v.date <= $3)
+          and #{@drawn_on_by_plan}
+        """,
+        [plan.id, plan.user_id, today]
+      )
+
+    total
   end
 
   @doc "The plan as `Sense.RetirementSimulation` expects it, or nil while something is missing."
@@ -99,7 +132,9 @@ defmodule Sense.Retirement do
       %{
         as_of: today,
         assets: starting_point.assets,
-        yearly_savings: starting_point.yearly_income * starting_point.savings_rate,
+        yearly_savings:
+          starting_point.yearly_income * starting_point.savings_rate +
+            starting_point.yearly_paycheck_contributions,
         annual_return: plan.expected_annual_return,
         inflation: plan.inflation_rate,
         volatility: plan.return_volatility,
@@ -125,15 +160,7 @@ defmodule Sense.Retirement do
       on a.user_id = plan.user_id
      and a.type in ('Depository', 'Investment')
      and (a.disabled_at is null or day < a.disabled_at::date)
-     and (
-       a.id in (select account_id from retirement_plan_accounts where retirement_plan_id = $1)
-       or not exists (
-         select 1
-         from retirement_plan_accounts chosen
-         join accounts chosen_account on chosen_account.id = chosen.account_id
-         where chosen.retirement_plan_id = $1 and chosen_account.disabled_at is null
-       )
-     )
+     and #{@drawn_on_by_plan}
     group by day
     """
     |> Repo.rows!([plan_id, dates])

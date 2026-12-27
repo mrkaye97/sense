@@ -260,6 +260,9 @@ defmodule SenseWeb.RetirementLive do
           value={share(@start.savings_rate)}
         >
           {"of #{dollars(@start.yearly_income)} income a year"}
+          <span :if={@start.yearly_paycheck_contributions > 0}>
+            {"+ #{dollars(@start.yearly_paycheck_contributions)} from paychecks"}
+          </span>
         </.figure>
       </dl>
 

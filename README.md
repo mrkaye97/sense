@@ -16,6 +16,7 @@ If you need anything else, use [Sure](https://github.com/we-promise/sure) itself
 
 - Net worth, spending and income on one dashboard
 - Balance history for every account, and holdings for investment accounts
+- Accounts your bank connection can't reach, with 401(k) contributions added every payday
 - Transactions you can search, sort, split and categorize
 - Rules that rename and categorize transactions
 - Budgets for each month, or for the whole year for uneven spending such as travel

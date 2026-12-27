@@ -4,12 +4,17 @@ defmodule SenseWeb.AccountLive do
   import SenseWeb.LineChart
 
   alias Sense.{Accounts, BalanceHistory, Categories, Today}
-  alias SenseWeb.{PageNumber, Period, TransactionModal}
+  alias SenseWeb.{ManualAccountModal, PageNumber, Period, TransactionModal}
 
   @page_size 100
 
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, categories: Categories.list(socket.assigns.user_id), editing_id: nil)}
+    {:ok,
+     assign(socket,
+       categories: Categories.list(socket.assigns.user_id),
+       editing_id: nil,
+       editing_account: false
+     )}
   end
 
   def handle_params(%{"id" => id} = params, _uri, socket) do
@@ -21,6 +26,18 @@ defmodule SenseWeb.AccountLive do
 
   def handle_event("edit_transaction", %{"id" => id}, socket) do
     {:noreply, assign(socket, editing_id: id)}
+  end
+
+  def handle_event("edit_account", _params, socket) do
+    {:noreply, assign(socket, editing_account: true)}
+  end
+
+  def handle_info({ManualAccountModal, :closed}, socket) do
+    {:noreply, assign(socket, editing_account: false)}
+  end
+
+  def handle_info({ManualAccountModal, {:saved, id}}, socket) do
+    {:noreply, socket |> assign(editing_account: false) |> load_account(id)}
   end
 
   def handle_info({TransactionModal, {:edit, id}}, socket) do
@@ -60,6 +77,9 @@ defmodule SenseWeb.AccountLive do
     <Layouts.app current_page={:accounts}>
       <.page_header title={@account.name}>
         <span :if={@account.institution_name} class="text-muted">{@account.institution_name}</span>
+        <:actions :if={@account.bank_id == nil and @account.status == "active"}>
+          <button type="button" phx-click="edit_account" class="button">Edit</button>
+        </:actions>
       </.page_header>
       <div class="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
         <dl>
@@ -69,8 +89,11 @@ defmodule SenseWeb.AccountLive do
           <dd class="text-2xl">
             {money(@account.balance)}
           </dd>
-          <dd :if={@account.type == "Investment"} class="mt-1 text-muted">
+          <dd :if={@account.type == "Investment" and @account.bank_id != nil} class="mt-1 text-muted">
             {money(@account.cash_balance)} in cash
+          </dd>
+          <dd :if={@account.paycheck_contribution} class="mt-1 text-muted">
+            {money(@account.paycheck_contribution)} added from each paycheck
           </dd>
         </dl>
         <.period_links selected={@period} path_for={&~p"/accounts/#{@account.id}?#{%{period: &1}}"} />
@@ -135,6 +158,13 @@ defmodule SenseWeb.AccountLive do
         user_id={@user_id}
         transaction_id={@editing_id}
         categories={@categories}
+      />
+      <.live_component
+        :if={@editing_account}
+        module={ManualAccountModal}
+        id="manual-account-modal"
+        user_id={@user_id}
+        account={@account}
       />
     </Layouts.app>
     """

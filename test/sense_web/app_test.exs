@@ -3,7 +3,17 @@ defmodule SenseWeb.AppTest do
 
   import Phoenix.LiveViewTest
 
-  alias Sense.{Categories, Repo, Rules, Splits, TransactionEditing, Transfers}
+  alias Sense.{
+    Categories,
+    Investments,
+    ManualAccounts,
+    Repo,
+    Retirement,
+    Rules,
+    Splits,
+    TransactionEditing,
+    Transfers
+  }
 
   setup do
     Repo.query!(
@@ -155,6 +165,53 @@ defmodule SenseWeb.AppTest do
 
     page |> form("#yearly-budget-#{groceries}", %{amount: "40"}) |> render_change()
     assert has_element?(page, "dl", "−$10.00")
+  end
+
+  test "an account without a bank gets paycheck contributions, and the rest of its change is growth",
+       %{conn: conn} do
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/accounts")
+    page |> element("button", "Add by hand") |> render_click()
+
+    page
+    |> form("#manual-account-form", %{
+      name: "Work 401(k)",
+      subtype: "401k",
+      balance: "13,485.61",
+      paycheck_contribution: "583.33"
+    })
+    |> render_submit()
+
+    assert has_element?(page, "tr", ~r/Work 401\(k\)\s+Investments\s+\$13,485\.61/)
+
+    # As if it was added on 11 November: paid on Friday the 13th and on the 30th.
+    [%{id: id, user_id: user_id}] =
+      Repo.rows!("""
+      update accounts set contributions_added_until = '2026-11-11', history_valid_until = null
+      where name = 'Work 401(k)' returning id, user_id
+      """)
+
+    Repo.query!("update valuations set date = '2026-11-11' where account_id = $1", [id])
+    ManualAccounts.add_paycheck_contributions(user_id, ~D[2026-12-01])
+    ManualAccounts.add_paycheck_contributions(user_id, ~D[2026-12-01])
+
+    {:ok, _} =
+      ManualAccounts.update(
+        user_id,
+        id,
+        %{"name" => "Work 401(k)", "balance" => "15000", "paycheck_contribution" => "600"},
+        ~D[2026-12-01]
+      )
+
+    values = Investments.daily_values(user_id, ~D[2026-11-11], ~D[2026-12-01])[id]
+    assert %{added: added, growth: growth} = Investments.growth(values)
+    assert Decimal.equal?(added, "1166.66")
+    assert Decimal.equal?(growth, "347.73")
+
+    plan = Retirement.get_plan(user_id)
+
+    assert %{yearly_paycheck_contributions: 14_400.0} =
+             Retirement.starting_point(plan, 0.0, ~D[2026-12-01])
   end
 
   test "the retirement page forecasts savings from the last year's income and spending", %{

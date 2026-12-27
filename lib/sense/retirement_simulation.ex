@@ -129,7 +129,8 @@ defmodule Sense.RetirementSimulation do
              changed_plan = %{
                plan
                | annual_return: annual_return,
-                 yearly_savings: inputs.yearly_income * rate
+                 yearly_savings:
+                   plan.yearly_savings + inputs.yearly_income * (rate - inputs.savings_rate)
              }
 
              {rate, success_rate(changed_plan, retirement_year, paths)}
