@@ -78,7 +78,14 @@ defmodule Sense.Splits do
 
       with :ok <- delete_parts(transaction_id) do
         Repo.query!(
-          "update transactions set excluded = false, updated_at = now() where id = $1",
+          """
+          update transactions
+          set excluded = false, updated_at = now(),
+              edited_fields = array(
+                select unnest(edited_fields) union select 'excluded'::transaction_field order by 1
+              )
+          where id = $1
+          """,
           [transaction_id]
         )
 

@@ -187,9 +187,10 @@ defmodule SenseWeb.RulesLive do
           do: {type, value}
 
     actions =
-      if params["exclude"] == "true",
-        do: Map.put(actions, :exclude, true),
-        else: actions
+      for type <- [:exclude, :spread_over_year],
+          params["#{type}"] == "true",
+          into: actions,
+          do: {type, true}
 
     name = String.trim(params["name"] || "")
 
@@ -233,6 +234,7 @@ defmodule SenseWeb.RulesLive do
 
   defp describe_action({:set_name, name}), do: "Rename to “#{name}”"
   defp describe_action({:exclude, _}), do: "Exclude from reports"
+  defp describe_action({:spread_over_year, _}), do: "Spread over the year"
   defp describe_action({:set_investment_activity_label, label}), do: "Label as #{label}"
 
   defp describe_action({:fill_similar_merchants, _}),
@@ -454,6 +456,14 @@ defmodule SenseWeb.RulesLive do
                 value="true"
                 checked={Map.has_key?(@editing.actions, :exclude)}
               /> Exclude from reports
+            </label>
+            <label class="flex items-center gap-1.5">
+              <input
+                type="checkbox"
+                name="spread_over_year"
+                value="true"
+                checked={Map.has_key?(@editing.actions, :spread_over_year)}
+              /> Spread over the year
             </label>
           </div>
         </fieldset>

@@ -11,7 +11,9 @@ defmodule Sense.Rules do
     CategoryClassifier,
     MerchantMatcher,
     Repo,
-    RuleConditions
+    RuleConditions,
+    Splits,
+    TransactionEditing
   }
 
   @activity_labels [
@@ -35,6 +37,7 @@ defmodule Sense.Rules do
     :set_name,
     :set_investment_activity_label,
     :exclude,
+    :spread_over_year,
     :fill_similar_merchants,
     :classify_category
   ]
@@ -96,14 +99,15 @@ defmodule Sense.Rules do
             """
             insert into rules (
               id, user_id, name, active, position, conditions, set_category_id, set_name,
-              set_investment_activity_label, exclude
+              set_investment_activity_label, exclude, spread_over_year
             )
-            values (coalesce($1, gen_random_uuid()), $2, $3, true, 0, $4, $5, $6, $7, $8)
+            values (coalesce($1, gen_random_uuid()), $2, $3, true, 0, $4, $5, $6, $7, $8, $9)
             on conflict (id) do update
             set name = excluded.name, conditions = excluded.conditions,
                 set_category_id = excluded.set_category_id, set_name = excluded.set_name,
                 set_investment_activity_label = excluded.set_investment_activity_label,
-                exclude = excluded.exclude, updated_at = now()
+                exclude = excluded.exclude, spread_over_year = excluded.spread_over_year,
+                updated_at = now()
             returning id
             """,
             [
@@ -114,7 +118,8 @@ defmodule Sense.Rules do
               rule.actions[:set_category_id],
               rule.actions[:set_name],
               rule.actions[:set_investment_activity_label],
-              Map.has_key?(rule.actions, :exclude)
+              Map.has_key?(rule.actions, :exclude),
+              Map.has_key?(rule.actions, :spread_over_year)
             ]
           )
 
@@ -225,14 +230,16 @@ defmodule Sense.Rules do
         fn ->
           Repo.query!("select pg_advisory_xact_lock(hashtext('run rules'))")
 
-          {changes, _} =
+          {results, _} =
             list(user_id)
             |> Enum.filter(& &1.active)
             |> Enum.map_reduce(%{}, fn rule, decided ->
               matching_ids = matching_transaction_ids(user_id, rule, transaction_ids)
 
-              Enum.reduce(rule.actions, {{rule.id, 0}, decided}, fn {type, value},
-                                                                    {{id, count}, decided} ->
+              rule.actions
+              |> Map.delete(:spread_over_year)
+              |> Enum.reduce({{rule, matching_ids, 0}, decided}, fn {type, value},
+                                                                    {{_, _, count}, decided} ->
                 field = field(type)
 
                 undecided_ids =
@@ -246,9 +253,18 @@ defmodule Sense.Rules do
                     else:
                       Map.update(decided, field, matching_ids, &MapSet.union(&1, matching_ids))
 
-                {{id, count + changed}, decided}
+                {{rule, matching_ids, count + changed}, decided}
               end)
             end)
+
+          # The parts copy the original's name and category, so every rule has to
+          # finish changing those first.
+          changes =
+            for {rule, matching_ids, count} <- results do
+              if rule.actions[:spread_over_year],
+                do: {rule.id, count + spread_over_year(user_id, MapSet.to_list(matching_ids))},
+                else: {rule.id, count}
+            end
 
           Repo.query!(
             """
@@ -281,6 +297,21 @@ defmodule Sense.Rules do
     """
     |> Repo.rows!([user_id, transaction_ids | params])
     |> MapSet.new(& &1.id)
+  end
+
+  defp spread_over_year(user_id, ids) do
+    """
+    select t.id
+    from transactions t
+    where t.id = any($1)
+      and not t.excluded
+      and 'excluded' <> all(t.edited_fields)
+    """
+    |> Repo.rows!([ids])
+    |> Enum.map(&TransactionEditing.get(user_id, &1.id))
+    |> Enum.filter(&Splits.splittable?/1)
+    |> Enum.map(&({:ok, _} = Splits.spread_over_year(user_id, &1.id)))
+    |> length()
   end
 
   defp field(:set_category_id), do: "category_id"

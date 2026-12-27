@@ -3,7 +3,7 @@ defmodule SenseWeb.AppTest do
 
   import Phoenix.LiveViewTest
 
-  alias Sense.{Categories, Repo, Rules, TransactionEditing, Transfers}
+  alias Sense.{Categories, Repo, Rules, Splits, TransactionEditing, Transfers}
 
   setup do
     Repo.query!(
@@ -246,6 +246,33 @@ defmodule SenseWeb.AppTest do
              "select t.name, c.name as category from transactions t left join categories c on c.id = t.category_id"
              |> Repo.rows!()
              |> Map.new(&{&1.name, &1.category})
+  end
+
+  test "a rule spreads a yearly fee over its year with its category, until a person undoes it", %{
+    conn: conn,
+    card: card,
+    groceries: groceries
+  } do
+    insert_transaction(card, "Yearly fee", 95, "standard", nil)
+    fee = transaction_id("Yearly fee")
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/rules?name=yearly fee")
+
+    page
+    |> form("#rule-form", %{set_category_id: groceries, spread_over_year: "true"})
+    |> render_submit()
+
+    page |> element("button", "Run now") |> render_click()
+    page |> element("button", "Run now") |> render_click()
+
+    parts = Splits.list_parts(fee)
+    assert Enum.map(parts, & &1.date.month) == Enum.to_list(1..12)
+    assert Enum.all?(parts, &(&1.category_id == groceries))
+
+    {:ok, _} = Splits.undo_split(fee)
+    page |> element("button", "Run now") |> render_click()
+    assert Splits.list_parts(fee) == []
   end
 
   test "saving a category renames, adds, moves and removes its subcategories together", %{
