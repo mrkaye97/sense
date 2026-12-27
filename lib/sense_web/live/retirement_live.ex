@@ -72,7 +72,7 @@ defmodule SenseWeb.RetirementLive do
     plan = Retirement.get_plan(socket.assigns.user_id)
     streams = Retirement.list_streams(plan.id)
     accounts = Retirement.list_accounts(plan.id)
-    start = Retirement.starting_point(plan, Retirement.total_savings(accounts), today)
+    start = Retirement.starting_point(plan, streams, Retirement.total_savings(accounts), today)
     simulation_plan = Retirement.simulation_plan(plan, streams, start, today)
 
     last_spending_year =
@@ -124,7 +124,7 @@ defmodule SenseWeb.RetirementLive do
     inputs = %{
       plan: simulation_plan,
       retirement_year: retirement_year,
-      yearly_income: start.yearly_income,
+      yearly_income: start.all_yearly_income,
       savings_rate: start.savings_rate,
       target: plan.success_target,
       plans_with_uncertain_entry: plans_with_uncertain_entry
@@ -231,6 +231,21 @@ defmodule SenseWeb.RetirementLive do
       |> Decimal.normalize()
       |> Decimal.to_string(:normal)
 
+  defp income_parts(start) do
+    for {amount, source} <- [
+          {start.yearly_income, "income"},
+          {start.yearly_paycheck_contributions, "paycheck contributions"},
+          {start.yearly_income_in_plan, "in the plan below"}
+        ],
+        amount > 0 do
+      "#{dollars(amount)} #{source}"
+    end
+    |> Enum.join(" + ")
+  end
+
+  defp return_after_inflation(plan),
+    do: Float.round(((1 + plan.expected_annual_return) / (1 + plan.inflation_rate) - 1) * 100, 1)
+
   defp stream_years(%{kind: "one_off"} = stream), do: "once, in #{stream.start_year}"
 
   defp stream_years(%{start_year: year, end_year: year}) when year != nil, do: "in #{year}"
@@ -276,9 +291,9 @@ defmodule SenseWeb.RetirementLive do
           label="Savings rate"
           value={share(@start.savings_rate)}
         >
-          {"of #{dollars(@start.yearly_income)} income a year"}
-          <span :if={@start.yearly_paycheck_contributions > 0}>
-            {"+ #{dollars(@start.yearly_paycheck_contributions)} from paychecks"}
+          of {dollars(@start.all_yearly_income)} a year
+          <span :if={@start.all_yearly_income > @start.yearly_income} class="block">
+            {income_parts(@start)}
           </span>
         </.figure>
       </dl>
@@ -624,7 +639,7 @@ defmodule SenseWeb.RetirementLive do
         </li>
       </ul>
       <p class="mt-2 text-xs text-muted">
-        This leaves out family gifts and anything taken from your pay before it reaches you.
+        This leaves out anything taken from your pay before it reaches you.
       </p>
     </.section>
     """
@@ -878,7 +893,7 @@ defmodule SenseWeb.RetirementLive do
         </label>
       </fieldset>
       <p class="text-muted">
-        The return is before inflation. Amounts are before tax.
+        The return is before inflation. The saved settings come to {return_after_inflation(@plan)}% a year after it. Amounts are before tax.
       </p>
       <div class="flex items-center gap-2">
         <button class="button-primary">Save</button>

@@ -83,9 +83,10 @@ defmodule Sense.Retirement do
 
   @doc """
   What the plan starts from: savings on that day, and income and spending over the twelve
-  whole months before it.
+  whole months before it. The savings rate is the share saved of all the money coming in:
+  income, paycheck contributions and this year's income in the plan's entries.
   """
-  def starting_point(plan, savings, today) do
+  def starting_point(plan, streams, savings, today) do
     this_month = Date.beginning_of_month(today)
 
     %{income: income, spending: spending} =
@@ -96,19 +97,32 @@ defmodule Sense.Retirement do
       )
 
     spending = Decimal.to_float(spending)
+    yearly_paycheck_contributions = yearly_paycheck_contributions(plan, today)
+    yearly_income_in_plan = yearly_income_in_plan(plan, streams, today)
+    all_yearly_income = income + yearly_paycheck_contributions + yearly_income_in_plan
 
     %{
       assets: savings,
       yearly_income: income,
+      yearly_paycheck_contributions: yearly_paycheck_contributions,
+      yearly_income_in_plan: yearly_income_in_plan,
+      all_yearly_income: all_yearly_income,
       yearly_spending: spending,
-      savings_rate: plan.savings_rate || share_saved(income, spending),
-      yearly_paycheck_contributions: yearly_paycheck_contributions(plan, today),
+      savings_rate: plan.savings_rate || share_saved(all_yearly_income, spending),
       independence_number: spending / plan.safe_withdrawal_rate
     }
   end
 
-  # These never reach a bank account, so they aren't part of the income that the savings
-  # rate applies to. Before its first balance, an account wasn't paid into yet.
+  defp yearly_income_in_plan(plan, streams, today) do
+    for %{kind: "income", uncertain: false} = stream <- streams,
+        today.year >= (stream.start_year || today.year),
+        today.year <= (stream.end_year || today.year),
+        reduce: 0.0 do
+      total -> total + simulation_stream(stream, plan.inflation_rate, today).amount
+    end
+  end
+
+  # Before its first balance, an account wasn't paid into yet.
   defp yearly_paycheck_contributions(plan, today) do
     [%{total: total}] =
       Repo.rows!(
@@ -135,9 +149,10 @@ defmodule Sense.Retirement do
       %{
         as_of: today,
         assets: starting_point.assets,
+        # The simulation adds the income in the plan's entries itself, in their own years.
         yearly_savings:
-          starting_point.yearly_income * starting_point.savings_rate +
-            starting_point.yearly_paycheck_contributions,
+          starting_point.all_yearly_income * starting_point.savings_rate -
+            starting_point.yearly_income_in_plan,
         annual_return: plan.expected_annual_return,
         inflation: plan.inflation_rate,
         volatility: plan.return_volatility,
@@ -192,7 +207,7 @@ defmodule Sense.Retirement do
     a_year_ago = Date.shift(today, year: -1)
     dates = Enum.map(0..11, &Date.shift(a_year_ago, month: &1)) ++ [today]
     savings = savings_on(plan.id, dates)
-    start = starting_point(plan, savings[a_year_ago], a_year_ago)
+    start = starting_point(plan, streams, savings[a_year_ago], a_year_ago)
     simulation_plan = simulation_plan(plan, streams, start, a_year_ago)
 
     forecast =
@@ -220,7 +235,7 @@ defmodule Sense.Retirement do
     savings = savings_on(plan.id, dates)
 
     for date <- dates,
-        start = starting_point(plan, savings[date], date),
+        start = starting_point(plan, streams, savings[date], date),
         simulation_plan = simulation_plan(plan, streams, start, date) do
       %{date: date, year: RetirementSimulation.earliest_retirement_year(simulation_plan)}
     end

@@ -211,7 +211,7 @@ defmodule SenseWeb.AppTest do
     plan = Retirement.get_plan(user_id)
 
     assert %{yearly_paycheck_contributions: 14_400.0} =
-             Retirement.starting_point(plan, 0.0, ~D[2026-12-01])
+             Retirement.starting_point(plan, [], 0.0, ~D[2026-12-01])
   end
 
   test "the retirement page forecasts savings from the last year's income and spending", %{

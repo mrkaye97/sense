@@ -297,19 +297,32 @@ defmodule Sense.Spending do
   """
 
   @doc """
-  Each month's income and spending as the retirement plan counts them: without family
-  gifts, and with money back in a spending category lowering spending.
+  Each month's income and spending as the retirement plan counts them: with family
+  gifts, even one-time ones, and with money back in a spending category lowering spending.
   """
   def monthly_income_and_spending_for_plan(user_id, from, to) do
     Repo.rows!(
       """
       select month::date as month,
-             coalesce(-sum(amount) filter (
-               where is_income and category_name is distinct from 'Family gifts'
-             ), 0) as income,
+             coalesce(-sum(amount) filter (where is_income), 0) as income,
              coalesce(sum(amount) filter (where not is_income), 0) as spending
       from generate_series($1::date::timestamp, $2::date::timestamp, interval '1 month') as month
-      left join (#{@income_and_spending_for_plan}) classified using (month)
+      left join (
+        #{@income_and_spending_for_plan}
+        union all
+        select date_trunc('month', t.date::timestamp)::date, t.amount, c.name, true
+        from transactions t
+        join accounts a on a.id = t.account_id
+        join categories c on c.id = t.category_id
+        where t.user_id = $3
+          and t.date between $1 and $2
+          and t.kind = 'one_time'
+          and c.name = 'Family gifts'
+          and not t.excluded
+          and not t.pending
+          and a.disabled_at is null
+          and t.flow <> 'transfer'
+      ) classified using (month)
       group by month
       order by month
       """,
