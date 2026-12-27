@@ -341,10 +341,16 @@ defmodule SenseWeb.RetirementLive do
           stream={@editing}
           error={@error}
         />
-        <p :if={@plan_streams == []} class="py-2 text-muted">
-          Nothing added yet. Start with what you expect to spend each year once you retire.
-        </p>
         <ul>
+          <li
+            :if={@start.yearly_spending > 0}
+            id="living-costs"
+            class="flex flex-wrap items-baseline gap-x-4 py-1.5"
+          >
+            <span>Living costs</span>
+            <span class="text-muted">What you spent in the last 12 months, once you retire</span>
+            <span class="ml-auto">{dollars(@start.yearly_spending)}</span>
+          </li>
           <li :for={stream <- @plan_streams}>
             <.stream_form
               :if={is_map(@editing) and @editing.id == stream.id}
@@ -519,7 +525,7 @@ defmodule SenseWeb.RetirementLive do
         </li>
       </ul>
       <p class="mt-2 text-xs text-muted">
-        Like the plan, this leaves out family gifts and anything taken from your pay before it reaches you.
+        This leaves out family gifts and anything taken from your pay before it reaches you.
       </p>
     </.section>
     """
@@ -603,7 +609,7 @@ defmodule SenseWeb.RetirementLive do
     ~H"""
     <.section title="How the earliest year has moved">
       <p class="mb-1 text-muted">
-        The earliest year the money lasts, with today's settings and what you had saved then.
+        The earliest year the money lasts, with today's settings and your savings and spending then.
       </p>
       <dl>
         <div :for={quarter <- Enum.reverse(@quarters)} class="flex justify-between py-1.5">

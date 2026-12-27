@@ -46,7 +46,7 @@ defmodule Sense.Retirement do
   def list_streams(plan_id) do
     Repo.rows!(
       """
-      select id, kind, name, annual_amount, start_year, end_year, indexed, valued_on, source
+      select id, kind, name, annual_amount, start_year, end_year, indexed, valued_on
       from retirement_plan_streams
       where retirement_plan_id = $1
       order by kind, start_year nulls first, lower(name)
@@ -140,7 +140,9 @@ defmodule Sense.Retirement do
         volatility: plan.return_volatility,
         birth_year: plan.birth_year,
         end_age: plan.end_age,
-        streams: Enum.map(streams, &simulation_stream(&1, plan.inflation_rate, today))
+        streams:
+          living_costs(starting_point.yearly_spending) ++
+            Enum.map(streams, &simulation_stream(&1, plan.inflation_rate, today))
       }
     end
   end
@@ -266,8 +268,8 @@ defmodule Sense.Retirement do
         Repo.query!(
           """
           insert into retirement_plan_streams
-            (retirement_plan_id, kind, name, annual_amount, start_year, end_year, indexed, valued_on, source)
-          values ($1, $2, $3, $4, $5, $6, $7, $8, 'manual')
+            (retirement_plan_id, kind, name, annual_amount, start_year, end_year, indexed, valued_on)
+          values ($1, $2, $3, $4, $5, $6, $7, $8)
           """,
           [plan_id | values]
         )
@@ -325,8 +327,23 @@ defmodule Sense.Retirement do
 
     stream
     |> Map.take([:kind, :start_year, :end_year, :indexed])
-    |> Map.merge(%{amount: todays_amount, living_costs: stream.source == "seeded_living_costs"})
+    |> Map.merge(%{amount: todays_amount, living_costs: false})
   end
+
+  defp living_costs(yearly_spending) when yearly_spending > 0 do
+    [
+      %{
+        kind: "expense",
+        amount: yearly_spending,
+        start_year: nil,
+        end_year: nil,
+        indexed: true,
+        living_costs: true
+      }
+    ]
+  end
+
+  defp living_costs(_yearly_spending), do: []
 
   defp parse_percentages(params) do
     values = Enum.map(@percentages, &parse_percentage(&1, params[&1]))

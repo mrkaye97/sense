@@ -215,21 +215,28 @@ defmodule SenseWeb.AppTest do
   end
 
   test "the retirement page forecasts savings from the last year's income and spending", %{
-    conn: conn
+    conn: conn,
+    checking: checking,
+    groceries: groceries
   } do
     Repo.query!("""
-    with plan as (
-      insert into retirement_plans (user_id, birth_year, retirement_date)
-      select id, 1990, '2055-01-01' from users
-      returning id
-    )
-    insert into retirement_plan_streams (retirement_plan_id, kind, name, annual_amount, valued_on)
-    select id, 'expense', 'Living costs', 40000, current_date from plan
+    insert into retirement_plans (user_id, birth_year, retirement_date)
+    select id, 1990, '2055-01-01' from users
     """)
+
+    insert_transaction(checking, "Earlier paycheck", -4000, "standard", nil)
+    insert_transaction(checking, "Earlier groceries", 30_000, "standard", groceries)
+
+    Repo.query!(
+      "update transactions set date = date - interval '1 month' where name like 'Earlier%'"
+    )
 
     conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
     {:ok, page, _html} = live(conn, ~p"/retirement")
 
+    assert has_element?(page, "#living-costs", "$30,000")
+    # A typical month's income times twelve, minus the spending.
+    assert has_element?(page, "dl", ~r/Savings rate\s+38%/)
     assert has_element?(page, "#retirement-chart")
 
     assert render_async(page, 5000) =~
