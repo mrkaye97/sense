@@ -10,8 +10,6 @@ arm64 image and pushes it to Docker Hub as `mrkaye97/sense:latest` and `sha-<com
 Every minute the Pi compares `latest` with what it's running, and pulls it if it changed
 (`../me/pi/crons/scripts/pull_deploy.sh`). Pushes that only touch Markdown don't deploy.
 
-On the Pi, the service, database and secrets are still named `sure`.
-
 ## 1. Before pushing
 
 - Look for new files in `priv/repo/migrations` since the last deploy. If there are any,
@@ -26,13 +24,13 @@ Follow the build with `gh run watch`. The Pi picks the image up within a minute 
 of it finishing. On the Pi, in `~/me/pi`:
 
 ```sh
-sudo docker compose ps sure-web                  # just created, and (healthy)
-sudo docker compose logs --since 5m sure-web     # no [error]
+sudo docker compose ps sense-web                 # just created, and (healthy)
+sudo docker compose logs --since 5m sense-web    # no [error]
 tail /srv/pi/status/deploy/deploy.log            # says why, if nothing happened
 ```
 
 Then check that the public `/sign-in` page returns 200. The domain is `APP_DOMAIN` in
-`../me/pi/sure/.env`.
+`../me/pi/sense/.env`.
 
 ## With migrations
 
@@ -48,13 +46,13 @@ way back is a backup. Do this **before pushing to `main`**.
    docker push mrkaye97/sense:rehearsal
    ```
 
-   Create `sure_rehearsal` owned by `sure`, and fill it with
-   `pg_dump -U postgres -Fc sure | pg_restore -U postgres -d sure_rehearsal`. Put the
+   Create `sense_rehearsal` owned by `sense`, and fill it with
+   `pg_dump -U postgres -Fc sense | pg_restore -U postgres -d sense_rehearsal`. Put the
    rehearsal image in an override file, then run only the migration:
 
    ```sh
    sudo docker compose -f compose.yaml -f new.yaml run --rm --no-deps -T \
-     -e POSTGRES_DB=sure_rehearsal sure-web bin/sense eval Sense.Release.migrate
+     -e POSTGRES_DB=sense_rehearsal sense-web bin/sense eval Sense.Release.migrate
    ```
 
    Compare counts and totals before and after. Don't start the app itself on the copy:
@@ -63,21 +61,21 @@ way back is a backup. Do this **before pushing to `main`**.
 
    ```sh
    umask 077
-   sudo docker compose exec -T postgres pg_dump -U postgres -Fc sure > ~/sure-before-<commit>.dump
+   sudo docker compose exec -T postgres pg_dump -U postgres -Fc sense > ~/sense-before-<commit>.dump
    ```
 
    Copy it to `~/sure-backups` on the Mac and compare checksums before going on.
 3. After the deploy, check that every new version is in `ecto_schema_migrations`, repeat
-   the comparison on the live database, and drop `sure_rehearsal`.
+   the comparison on the live database, and drop `sense_rehearsal`.
 
 ## Roll back
 
 - **Without migrations:** revert the commit on `main` and push. To skip the build, set the
-  `sure-web` image in `../me/pi/compose.yaml` to `mrkaye97/sense:sha-<commit>`, then commit
+  `sense-web` image in `../me/pi/compose.yaml` to `mrkaye97/sense:sha-<commit>`, then commit
   (signed, or the Pi refuses it) and push. Later pushes to Sense don't deploy until it's
   back on `latest`.
 - **With migrations:** the old app can't read the new schema. Pin the previous image as
-  above, with `sure-web` stopped and the backup restored first. Restoring loses everything
+  above, with `sense-web` stopped and the backup restored first. Restoring loses everything
   since the backup, so ask first.
 
 ## Watch out for
@@ -87,7 +85,7 @@ way back is a backup. Do this **before pushing to `main`**.
 - `docker` on the Pi needs `sudo`.
 - `docker compose exec` and `run` read stdin, and swallow the rest of a script that's
   piped to `ssh`. Copy the script over and run it with `</dev/null`.
-- Never print the values in `/srv/pi/secrets/sure.env`, or real financial data.
+- Never print the values in `/srv/pi/secrets/sense.env`, or real financial data.
 - `SECRET_KEY_BASE` encrypts the bank tokens. If it changes, every bank has to be added
   again.
 - This repo is public. Keep addresses, domains and secrets out of it.
