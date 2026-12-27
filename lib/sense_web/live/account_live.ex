@@ -68,7 +68,7 @@ defmodule SenseWeb.AccountLive do
 
     case Accounts.get_account(user_id, id) do
       nil ->
-        push_navigate(socket, to: ~p"/")
+        raise SenseWeb.NotFoundError
 
       account ->
         %{period: period, page: page} = socket.assigns

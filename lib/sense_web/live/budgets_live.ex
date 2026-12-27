@@ -152,8 +152,10 @@ defmodule SenseWeb.BudgetsLive do
       </.page_header>
 
       <div :if={@budget == nil}>
-        <p class="mb-3 text-muted">There is no budget for {month(@month)}.</p>
-        <button type="button" phx-click="create" class="button-primary">Copy the previous budget</button>
+        <p class="mb-3 text-muted">
+          There is no budget for {month(@month)}. A new one starts with the amounts from the last one, if you have one.
+        </p>
+        <button type="button" phx-click="create" class="button-primary">Create budget</button>
       </div>
 
       <div :if={@budget}>

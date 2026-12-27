@@ -75,6 +75,7 @@ defmodule SenseWeb.PasswordHTML do
       <p :if={Mailer.from_address()} class="mt-4">
         <a href={~p"/forgot-password"} class="accent-link">Get a new one</a>
       </p>
+      <p class="mt-4"><a href={~p"/sign-in"} class="accent-link">Back to sign in</a></p>
     </main>
     """
   end

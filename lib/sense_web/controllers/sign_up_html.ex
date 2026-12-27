@@ -38,6 +38,9 @@ defmodule SenseWeb.SignUpHTML do
         </label>
         <button class="button-primary w-full py-1.5">Create account</button>
       </form>
+      <p class="mt-4 text-muted">
+        Already have an account? <a href={~p"/sign-in"} class="accent-link">Sign in</a>
+      </p>
     </main>
     """
   end
@@ -47,6 +50,7 @@ defmodule SenseWeb.SignUpHTML do
     <main class="mx-auto mt-32 w-72">
       <h1 class="mb-4 text-2xl font-medium">This invite link doesn't work</h1>
       <p class="text-muted">It was already used or is too old. Ask for a new one.</p>
+      <p class="mt-4"><a href={~p"/sign-in"} class="accent-link">Back to sign in</a></p>
     </main>
     """
   end

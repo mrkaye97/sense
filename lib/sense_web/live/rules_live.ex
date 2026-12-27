@@ -287,7 +287,12 @@ defmodule SenseWeb.RulesLive do
         Rules run in this order. The first rule that matches a transaction decides. Your own edits are never changed.
         A category that no rule sets is guessed from earlier transactions.
       </p>
-      <div class={[row_columns(), "pb-1 text-muted max-sm:hidden"]} aria-hidden="true">
+      <p :if={@rules == []} class="text-muted">No rules yet.</p>
+      <div
+        :if={@rules != []}
+        class={[row_columns(), "pb-1 text-muted max-sm:hidden"]}
+        aria-hidden="true"
+      >
         <span></span>
         <span>When</span>
         <span>Then</span>

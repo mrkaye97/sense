@@ -70,7 +70,7 @@ defmodule SenseWeb.CategoryLive do
 
     case Enum.find(categories, &(&1.id == id)) do
       nil ->
-        push_navigate(socket, to: ~p"/")
+        raise SenseWeb.NotFoundError
 
       category ->
         first_month = %{range.until | month: 1, day: 1}

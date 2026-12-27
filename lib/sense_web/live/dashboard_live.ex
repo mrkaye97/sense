@@ -162,6 +162,10 @@ defmodule SenseWeb.DashboardLive do
       </.page_header>
 
       <div class="space-y-9">
+        <p :if={@accounts == []} class="text-muted">
+          <.link navigate={~p"/accounts"} class="accent-link">Add an account</.link>
+          to see your spending, income and net worth here.
+        </p>
         <.needs_attention
           :if={@warnings != [] or @to_review != []}
           warnings={@warnings}
@@ -335,8 +339,10 @@ defmodule SenseWeb.DashboardLive do
   defp budget(%{budget: nil} = assigns) do
     ~H"""
     <.section title="Budget">
-      <p class="mb-3 text-muted">There is no budget for {DateRange.label(@range)}.</p>
-      <button type="button" phx-click="create_budget" class="button-primary">Copy the previous budget</button>
+      <p class="mb-3 text-muted">
+        There is no budget for {DateRange.label(@range)}. A new one starts with the amounts from the last one, if you have one.
+      </p>
+      <button type="button" phx-click="create_budget" class="button-primary">Create budget</button>
     </.section>
     """
   end

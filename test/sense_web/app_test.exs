@@ -349,7 +349,7 @@ defmodule SenseWeb.AppTest do
   } do
     conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
     {:ok, page, _html} = live(conn, ~p"/budgets")
-    page |> element("button", "Copy the previous budget") |> render_click()
+    page |> element("button", "Create budget") |> render_click()
     assert has_element?(page, "dl", "−$50.00")
 
     page |> form("#add-yearly", %{category_id: groceries}) |> render_change()
@@ -659,7 +659,7 @@ defmodule SenseWeb.AppTest do
 
     conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
     {:ok, page, _html} = live(conn, ~p"/budgets")
-    page |> element("button", "Copy the previous budget") |> render_click()
+    page |> element("button", "Create budget") |> render_click()
     page |> element("button[aria-label='Edit Groceries']") |> render_click()
     page |> element("button[aria-label='Remove Bakery']") |> render_click()
     page |> element("button", "Add subcategory") |> render_click()
@@ -709,7 +709,7 @@ defmodule SenseWeb.AppTest do
       refute html =~ "Corner shop"
     end
 
-    assert {:error, {:live_redirect, %{to: "/"}}} = live(other, ~p"/accounts/#{checking}")
+    assert_error_sent 404, fn -> get(other, ~p"/accounts/#{checking}") end
 
     [%{id: other_id}] =
       Repo.rows!("select id from users where email = 'other@example.com'")
