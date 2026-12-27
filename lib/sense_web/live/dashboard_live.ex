@@ -161,54 +161,51 @@ defmodule SenseWeb.DashboardLive do
         />
       </.page_header>
 
-      <div class="grid grid-cols-1 gap-x-12 gap-y-9 lg:grid-cols-[minmax(0,1fr)_22.5rem] lg:grid-rows-[auto_1fr]">
-        <div class="space-y-9 lg:row-span-2">
-          <.spending_over_time
-            range={@range}
-            spending={@spending}
-            previous_spending={@previous_spending}
-            pending={@pending}
-            budget={@budget}
-            income={income(@totals)}
-            net_cash={Accounts.net_cash(@accounts)}
-          />
-          <.budget :if={@range.kind == "month"} budget={@budget} range={@range} />
-          <.yearly_budgets :if={@yearly_budgets != []} categories={@yearly_budgets} range={@range} />
-          <.spending_by_category
-            :if={@range.kind != "month"}
-            range={@range}
-            totals={@totals}
-            previous_totals={@previous_totals}
-            categories_by_id={@categories_by_id}
-          />
-        </div>
-        <div
+      <div class="space-y-9">
+        <.needs_attention
           :if={@warnings != [] or @to_review != []}
-          id="needs-attention"
-          class="space-y-9 max-lg:order-first"
-        >
-          <.warnings :if={@warnings != []} warnings={@warnings} />
-          <.review
-            :if={@to_review != []}
-            transactions={
-              if(@shows_all_to_review, do: @to_review, else: Enum.take(@to_review, review_limit()))
-            }
-            all={@to_review}
-            chosen_category_ids={@chosen_category_ids}
-            categories={@categories}
-            categories_by_id={@categories_by_id}
-          />
-        </div>
-        <div class="space-y-9">
-          <.recent_transactions :if={@to_review == []} transactions={@recent} />
-          <.income_and_expenses months={@months} />
-          <.net_worth
-            net_worth={@net_worth}
-            history={@net_worth_history}
-            accounts={@accounts}
-            period={@period}
-            range={@range}
-          />
+          warnings={@warnings}
+          to_review={@to_review}
+          shows_all_to_review={@shows_all_to_review}
+          chosen_category_ids={@chosen_category_ids}
+          categories={@categories}
+          categories_by_id={@categories_by_id}
+        />
+        <.spending_over_time
+          range={@range}
+          spending={@spending}
+          previous_spending={@previous_spending}
+          pending={@pending}
+          budget={@budget}
+          income={income(@totals)}
+          net_cash={Accounts.net_cash(@accounts)}
+        />
+        <div class="grid grid-cols-1 gap-x-12 gap-y-9 lg:grid-cols-[minmax(0,1fr)_22.5rem]">
+          <div class="space-y-9">
+            <.budget :if={@range.kind == "month"} budget={@budget} range={@range} />
+            <.yearly_budgets
+              :if={@yearly_budgets != []}
+              categories={@yearly_budgets}
+              range={@range}
+            />
+            <.spending_by_category
+              :if={@range.kind != "month"}
+              range={@range}
+              totals={@totals}
+              previous_totals={@previous_totals}
+              categories_by_id={@categories_by_id}
+            />
+          </div>
+          <div class="space-y-9">
+            <.income_and_expenses months={@months} />
+            <.net_worth
+              net_worth={@net_worth}
+              history={@net_worth_history}
+              period={@period}
+              range={@range}
+            />
+            <.recent_transactions :if={@to_review == []} transactions={@recent} />
+          </div>
         </div>
       </div>
       <.live_component
@@ -241,20 +238,24 @@ defmodule SenseWeb.DashboardLive do
 
     previously_spent = (same_day || List.last(assigns.previous_spending)).total
     budgeted = budget && total(budget.categories, & &1.available)
+    left = budgeted && Decimal.sub(budgeted, spent)
+    days_left = range.in_progress && Date.diff(range.to, range.until) + 1
 
     assigns =
       assign(assigns,
         spent: spent,
         difference: Decimal.sub(spent, previously_spent),
-        days_left: range.in_progress && Date.diff(range.to, range.until) + 1,
+        days_left: days_left,
         budgeted: budgeted,
-        left: budgeted && Decimal.sub(budgeted, spent),
+        left: left,
+        left_per_day:
+          left && days_left && left |> Decimal.sub(assigns.pending) |> Decimal.div(days_left),
         saved: Decimal.sub(income, spent)
       )
 
     ~H"""
     <section>
-      <dl class="mb-5 grid gap-x-6 gap-y-4 *:min-h-18 xl:*:min-h-23 sm:grid-cols-2 xl:grid-cols-[1.5fr_1fr_1.3fr_1.2fr]">
+      <dl class="mb-5 grid grid-cols-2 gap-x-6 gap-y-4 lg:grid-cols-4">
         <.figure
           label="Spent"
           value={report_link(%{path: ~p"/spending?#{DateRange.to_params(@range)}", amount: @spent})}
@@ -282,7 +283,9 @@ defmodule SenseWeb.DashboardLive do
           value={money(@left)}
           class={Decimal.negative?(@left) && "text-negative"}
         >
-          <span :if={@days_left}>{days_to_go(@days_left)}</span>
+          <span :if={@days_left}>{if @days_left > 1 and Decimal.positive?(@left_per_day),
+            do: "#{money(@left_per_day, decimals: 0)} a day for #{@days_left} days",
+            else: days_to_go(@days_left)}</span>
           <span :if={@days_left && Decimal.positive?(@pending)}> · {money(@pending)} pending</span>
           <span :if={!@days_left}>of {money(@budgeted)}</span>
         </.figure>
@@ -464,6 +467,45 @@ defmodule SenseWeb.DashboardLive do
   end
 
   attr :warnings, :list, required: true
+  attr :to_review, :list, required: true
+  attr :shows_all_to_review, :boolean, required: true
+  attr :chosen_category_ids, :map, required: true
+  attr :categories, :list, required: true
+  attr :categories_by_id, :map, required: true
+
+  defp needs_attention(assigns) do
+    ~H"""
+    <details
+      id="needs-attention"
+      phx-mounted={JS.ignore_attributes("open")}
+      class="rounded-md border border-edge"
+    >
+      <summary class="w-full px-3 py-2 before:order-1 before:ml-auto">
+        {[
+          @to_review != [] && "#{length(@to_review)} to review",
+          @warnings != [] && "#{length(@warnings)} worth checking"
+        ]
+        |> Enum.filter(& &1)
+        |> Enum.join(", ")}
+      </summary>
+      <div class="space-y-6 px-3 pt-2 pb-3">
+        <.warnings :if={@warnings != []} warnings={@warnings} />
+        <.review
+          :if={@to_review != []}
+          transactions={
+            if(@shows_all_to_review, do: @to_review, else: Enum.take(@to_review, review_limit()))
+          }
+          all={@to_review}
+          chosen_category_ids={@chosen_category_ids}
+          categories={@categories}
+          categories_by_id={@categories_by_id}
+        />
+      </div>
+    </details>
+    """
+  end
+
+  attr :warnings, :list, required: true
 
   defp warnings(assigns) do
     ~H"""
@@ -543,9 +585,9 @@ defmodule SenseWeb.DashboardLive do
         <ul>
           <li :for={row <- @rows} id={"review-#{row.id}"} class="clickable-row flex gap-3 py-2">
             <.category_icon {top_level_category(@categories_by_id, row.chosen_category_id)} />
-            <div class="min-w-0 flex-1 space-y-1.5">
-              <.transaction_summary transaction={row} />
-              <div class="relative z-1 flex gap-2">
+            <div class="min-w-0 flex-1 max-sm:space-y-1.5 sm:flex sm:items-center sm:gap-6">
+              <div class="min-w-0 flex-1"><.transaction_summary transaction={row} /></div>
+              <div class="relative z-1 flex gap-2 sm:w-80">
                 <.category_select
                   name={"category_ids[#{row.id}]"}
                   label={"Category for #{row.name}"}
@@ -570,7 +612,7 @@ defmodule SenseWeb.DashboardLive do
           phx-click="show_all_to_review"
           class="accent-link w-full py-1.5"
         >Show all {length(@all)}</button>
-        <button :if={@confirmable_count > 1} class="button-primary mt-2 w-full">
+        <button :if={@confirmable_count > 1} class="button-primary mt-2 max-sm:w-full">
           Confirm these {@confirmable_count} categories
         </button>
       </form>
@@ -677,7 +719,6 @@ defmodule SenseWeb.DashboardLive do
 
   attr :net_worth, Decimal, required: true
   attr :history, :list, required: true
-  attr :accounts, :list, required: true
   attr :period, :string, required: true
   attr :range, DateRange, required: true
 
@@ -697,22 +738,7 @@ defmodule SenseWeb.DashboardLive do
         class="mt-5 h-28"
         lines={[%{points: Enum.map(@history, &balance_point/1), class: "text-investments"}]}
       />
-      <table :for={{type, accounts} <- accounts_by_type(@accounts)} class="mt-4 w-full">
-        <thead>
-          <tr>
-            <th class="py-1 text-left font-normal">{account_type(type)}</th>
-            <td class="py-1 text-right">{money(total(accounts, &Accounts.signed_balance/1))}</td>
-          </tr>
-        </thead>
-        <tbody class="text-muted">
-          <tr :for={account <- accounts} class="clickable-row hover:text-text">
-            <td class="py-1">
-              <.link navigate={~p"/accounts/#{account.id}"} class="row-link">{account.name}</.link>
-            </td>
-            <td class="py-1 text-right">{money(Accounts.signed_balance(account))}</td>
-          </tr>
-        </tbody>
-      </table>
+      <.link navigate={~p"/accounts"} class="accent-link mt-3 inline-block">All accounts</.link>
     </.section>
     """
   end
@@ -743,9 +769,6 @@ defmodule SenseWeb.DashboardLive do
       %{parent_id: parent_id} -> Map.take(categories_by_id[parent_id], [:name, :color])
     end
   end
-
-  defp accounts_by_type(accounts),
-    do: Enum.chunk_by(accounts, & &1.type) |> Enum.map(&{hd(&1).type, &1})
 
   defp total(rows, amount), do: Enum.reduce(rows, Decimal.new(0), &Decimal.add(amount.(&1), &2))
 
