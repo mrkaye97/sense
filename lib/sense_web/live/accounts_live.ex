@@ -154,9 +154,9 @@ defmodule SenseWeb.AccountsLive do
           <p :if={institution.accounts == []} class="py-1.5 text-muted">No open accounts.</p>
           <table :if={institution.accounts != []} class="w-full table-fixed self-start">
             <tbody>
-              <tr :for={account <- institution.accounts}>
+              <tr :for={account <- institution.accounts} class="clickable-row">
                 <th class="w-1/2 truncate py-1.5 pr-3 text-left font-normal">
-                  <.link navigate={~p"/accounts/#{account.id}"} class="hover:underline">{account.name}</.link>
+                  <.link navigate={~p"/accounts/#{account.id}"} class="row-link">{account.name}</.link>
                 </th>
                 <td class="py-1.5 text-muted">{account_type(account.type)}</td>
                 <td class="py-1.5 text-right">{money(Accounts.signed_balance(account))}</td>

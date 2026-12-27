@@ -32,15 +32,78 @@
 @layer base {
   :root {
     color-scheme: dark;
-    accent-color: var(--color-accent);
+    --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2393a5a3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
   }
 
   body {
     @apply bg-surface text-sm leading-5 text-text tabular-nums;
   }
 
+  html:has(dialog[open]) {
+    @apply overflow-hidden;
+  }
+
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-accent;
+  }
+
+  a,
+  button,
+  summary,
+  select,
+  input,
+  textarea {
+    @apply transition-colors duration-100;
+  }
+
+  select,
+  summary,
+  input[type="file"],
+  label:has(input[type="checkbox"]) {
+    @apply cursor-pointer;
+  }
+
   option {
-    @apply bg-raised;
+    @apply bg-raised text-text;
+  }
+
+  input[type="checkbox"] {
+    @apply size-4 shrink-0 cursor-pointer appearance-none rounded border border-edge align-middle hover:border-faint checked:border-accent checked:bg-accent;
+
+    &:checked {
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14' fill='none' stroke='%2314282c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7.5l2.7 2.7L11 4.5'/%3E%3C/svg%3E");
+    }
+  }
+
+  summary {
+    @apply flex w-fit list-none items-center gap-1.5;
+
+    &::-webkit-details-marker {
+      display: none;
+    }
+
+    &::before {
+      @apply size-3 -rotate-90 transition-transform;
+      content: "";
+      background: var(--chevron) center / contain no-repeat;
+    }
+
+    details[open] > &::before {
+      @apply rotate-0;
+    }
+  }
+
+  dialog {
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        opacity 120ms ease-out,
+        translate 120ms ease-out;
+
+      @starting-style {
+        opacity: 0;
+        translate: 0 0.5rem;
+      }
+    }
   }
 }
 
@@ -49,10 +112,52 @@
 
   &:is(select) {
     @apply appearance-none truncate pr-8;
-    background:
-      linear-gradient(45deg, transparent 50%, var(--color-muted) 50%) right 16px center / 5px 5px no-repeat,
-      linear-gradient(135deg, var(--color-muted) 50%, transparent 50%) right 11px center / 5px 5px no-repeat;
+    background: var(--chevron) right 0.625rem center / 0.75rem no-repeat;
   }
+
+  /* Browsers without this keep their own list. */
+  @supports (appearance: base-select) {
+    &:is(select),
+    &::picker(select) {
+      appearance: base-select;
+    }
+
+    &::picker-icon {
+      display: none;
+    }
+
+    &::picker(select) {
+      @apply my-1 max-h-80 rounded-md border border-edge bg-raised p-1 text-text shadow-lg shadow-black/30;
+      overscroll-behavior: contain;
+    }
+
+    & option {
+      @apply min-h-0 rounded px-2 py-1 hover:bg-highlight focus-visible:bg-highlight focus-visible:outline-none;
+    }
+
+    & option::checkmark {
+      @apply order-1 ml-auto text-accent;
+    }
+
+    & optgroup {
+      @apply text-muted;
+    }
+  }
+}
+
+@utility clickable-row {
+  @apply relative;
+
+  &:hover {
+    @apply bg-raised;
+    box-shadow:
+      -0.5rem 0 var(--color-raised),
+      0.5rem 0 var(--color-raised);
+  }
+}
+
+@utility row-link {
+  @apply cursor-pointer after:absolute after:-inset-x-2 after:inset-y-0 focus-visible:outline-none focus-visible:after:rounded-md focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent;
 }
 
 @utility button {

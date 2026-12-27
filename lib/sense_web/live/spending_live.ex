@@ -159,7 +159,7 @@ defmodule SenseWeb.SpendingLive do
             <ul>
               <li
                 :for={transaction <- @largest_transactions}
-                class="relative flex items-center gap-3 py-2 hover:bg-raised"
+                class="clickable-row flex items-center gap-3 py-2"
               >
                 <.category_icon name={transaction.category_name} color={transaction.category_color} />
                 <div class="min-w-0 flex-1"><.transaction_summary transaction={transaction} /></div>

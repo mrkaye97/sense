@@ -53,7 +53,8 @@ defmodule SenseWeb.AppTest do
     assert html =~ "$50.00"
     refute html =~ "$280.00"
     # The refund isn't income.
-    assert html =~ "Income $500.00, expenses $50.00"
+    assert html =~ "income: $500.00"
+    assert html =~ "expenses: $50.00"
 
     {:ok, transactions, _html} = live(conn, ~p"/transactions")
     assert render(transactions) =~ "4 transactions · $530.00 in · $80.00 out"

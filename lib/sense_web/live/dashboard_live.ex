@@ -339,18 +339,18 @@ defmodule SenseWeb.DashboardLive do
             category={category}
             range_params={DateRange.to_params(@range)}
           />
-          <tr :if={Decimal.positive?(@budget.uncategorized_spent)}>
+          <tr :if={Decimal.positive?(@budget.uncategorized_spent)} class="clickable-row">
             <td class="py-1.5 pr-4" colspan="2">
               <.link
                 navigate={uncategorized_path(@range)}
-                class="flex items-center gap-2.5 hover:underline"
+                class="row-link flex items-center gap-2.5"
               >
                 <.category_icon />Uncategorized
               </.link>
             </td>
             <td class="text-right">{money(@budget.uncategorized_spent)}</td>
             <td></td>
-            <td class="hidden sm:table-cell"></td>
+            <td class="hidden md:table-cell lg:hidden xl:table-cell"></td>
           </tr>
         </tbody>
       </table>
@@ -388,11 +388,11 @@ defmodule SenseWeb.DashboardLive do
 
   defp budget_row(assigns) do
     ~H"""
-    <tr>
+    <tr class="clickable-row">
       <td class="py-1.5 pr-4">
         <.link
           navigate={~p"/categories/#{@category.id}?#{@range_params}"}
-          class="flex items-center gap-2.5 hover:underline"
+          class="row-link flex items-center gap-2.5"
         >
           <.category_icon name={@category.name} color={@category.color} />{@category.name}
         </.link>
@@ -400,12 +400,12 @@ defmodule SenseWeb.DashboardLive do
       <td class="w-1/4 pr-3 sm:pr-6"><.budget_bar category={@category} mark={@mark} /></td>
       <td class="text-right">{money(@category.spent)}</td>
       <td class={[
-        "pl-3 text-right",
+        "pl-3 text-right whitespace-nowrap",
         Decimal.negative?(@category.left) && "text-negative"
       ]}>
         {money(@category.left)}
       </td>
-      <td class="hidden pl-3 text-right text-muted sm:table-cell">
+      <td class="hidden pl-3 text-right text-muted md:table-cell lg:hidden xl:table-cell">
         {money(@category.available)}
       </td>
     </tr>
@@ -420,7 +420,9 @@ defmodule SenseWeb.DashboardLive do
         <th class="pb-1 text-left font-normal sm:w-1/4">Used</th>
         <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
         <th class="pb-1 text-right font-normal sm:w-28">Left</th>
-        <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Budget</th>
+        <th class="hidden w-28 pb-1 text-right font-normal md:table-cell lg:hidden xl:table-cell">
+          Budget
+        </th>
       </tr>
     </thead>
     """
@@ -464,7 +466,7 @@ defmodule SenseWeb.DashboardLive do
       </p>
       <form id="review" phx-change="choose_categories" phx-submit="confirm_categories">
         <ul>
-          <li :for={row <- @rows} id={"review-#{row.id}"} class="relative flex gap-3 py-2">
+          <li :for={row <- @rows} id={"review-#{row.id}"} class="clickable-row flex gap-3 py-2">
             <.category_icon {top_level_category(@categories_by_id, row.chosen_category_id)} />
             <div class="min-w-0 flex-1 space-y-1.5">
               <.transaction_summary transaction={row} />
@@ -481,7 +483,7 @@ defmodule SenseWeb.DashboardLive do
                   value={row.id}
                   disabled={row.chosen_category_id == ""}
                   aria-label={"Confirm #{row.name}"}
-                  class="cursor-pointer rounded-md bg-highlight px-3 text-accent disabled:cursor-default disabled:bg-line disabled:text-muted"
+                  class="button-primary text-accent"
                 >Confirm</button>
               </div>
             </div>
@@ -511,7 +513,7 @@ defmodule SenseWeb.DashboardLive do
       <ul>
         <li
           :for={transaction <- @transactions}
-          class="relative flex items-center gap-3 py-2 hover:bg-raised"
+          class="clickable-row flex items-center gap-3 py-2"
         >
           <.category_icon
             name={
@@ -553,32 +555,50 @@ defmodule SenseWeb.DashboardLive do
         </ul>
       </:actions>
       <ul class="grid auto-cols-fr grid-flow-col gap-1 text-center">
-        <li
-          :for={row <- @months}
-          title={"Income #{money(row.income)}, expenses #{money(row.expenses)}"}
-        >
-          <div class="flex h-28 items-end justify-center gap-0.5 border-b border-line">
-            <div
-              class="max-w-5 flex-1 rounded-t bg-income"
-              style={"height: #{percent_of(row.income, @largest)}%"}
+        <li :for={{row, index} <- Enum.with_index(@months)}>
+          <div class="group relative flex h-28 gap-0.5 border-b border-line">
+            <.bar_tooltip
+              title={month(row.month)}
+              class={
+                cond do
+                  index < 2 -> "left-0"
+                  index >= length(@months) - 2 -> "right-0"
+                  true -> "left-1/2 -translate-x-1/2"
+                end
+              }
+              rows={[
+                {"bg-income", "Income", money(row.income)},
+                {"bg-expenses", "Expenses", money(row.expenses)}
+              ]}
+            />
+            <.link
+              :for={
+                {path, label, amount, bar_class} <- [
+                  {~p"/income?#{month_params(row.month)}", "income", row.income, "ml-auto bg-income"},
+                  {~p"/spending?#{month_params(row.month)}", "expenses", row.expenses, "bg-expenses"}
+                ]
+              }
+              navigate={path}
+              aria-label={"#{month(row.month)} #{label}: #{money(amount)}"}
+              class="flex flex-1 items-end hover:bg-raised"
             >
-            </div>
-            <div
-              class="max-w-5 flex-1 rounded-t bg-expenses"
-              style={"height: #{percent_of(row.expenses, @largest)}%"}
-            >
-            </div>
+              <span
+                class={["w-full max-w-5 rounded-t", bar_class]}
+                style={"height: #{percent_of(amount, @largest)}%"}
+              ></span>
+            </.link>
           </div>
           <p class="mt-1 text-xs leading-5">
             {Calendar.strftime(row.month, "%b")}
           </p>
-          <p class="sr-only">Income {money(row.income)}, expenses {money(row.expenses)}, net</p>
           <p class="h-4 text-xs text-muted">{if length(@months) <= 6, do: net(row)}</p>
         </li>
       </ul>
     </.section>
     """
   end
+
+  defp month_params(month), do: %{by: "month", from: Date.to_iso8601(month)}
 
   attr :net_worth, Decimal, required: true
   attr :history, :list, required: true
@@ -610,9 +630,9 @@ defmodule SenseWeb.DashboardLive do
           </tr>
         </thead>
         <tbody class="text-muted">
-          <tr :for={account <- accounts}>
+          <tr :for={account <- accounts} class="clickable-row hover:text-text">
             <td class="py-1">
-              <.link navigate={~p"/accounts/#{account.id}"} class="hover:text-text">{account.name}</.link>
+              <.link navigate={~p"/accounts/#{account.id}"} class="row-link">{account.name}</.link>
             </td>
             <td class="py-1 text-right">{money(Accounts.signed_balance(account))}</td>
           </tr>

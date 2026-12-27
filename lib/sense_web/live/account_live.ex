@@ -66,7 +66,7 @@ defmodule SenseWeb.AccountLive do
           <dt class="text-muted">
             {if @account.classification == "liability", do: "Owed", else: "Balance"}
           </dt>
-          <dd class="text-5xl tracking-tight proportional-nums">
+          <dd class="text-2xl">
             {money(@account.balance)}
           </dd>
           <dd :if={@account.type == "Investment"} class="mt-1 text-muted">

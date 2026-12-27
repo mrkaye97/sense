@@ -130,6 +130,15 @@ defmodule SenseWeb.DateRange do
 
   def previous_label(range), do: label(range.kind, range.previous_from)
 
+  @doc "What the earlier dates are, short enough for a table's heading."
+  def previous_heading(range) do
+    cond do
+      Date.add(range.previous_to, 1) != range.from -> "Previous year"
+      range.kind == "custom" -> "Previous period"
+      true -> "Previous #{range.kind}"
+    end
+  end
+
   def previous_until_label(%{until: until, previous_until: previous_until}) do
     format = if previous_until.year == until.year, do: "%b %-d", else: "%b %-d, %Y"
     Calendar.strftime(previous_until, format)

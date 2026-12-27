@@ -265,8 +265,8 @@ defmodule SenseWeb.RulesLive do
           :for={rule <- @rules}
           class={[
             row_columns(),
-            "relative min-h-10.5 py-1.5",
-            not built_in?(rule) && "hover:bg-raised"
+            "min-h-10.5 py-1.5",
+            not built_in?(rule) && "clickable-row"
           ]}
         >
           <span class="text-muted max-sm:hidden">{rule.position}</span>
@@ -276,7 +276,7 @@ defmodule SenseWeb.RulesLive do
               type="button"
               phx-click="edit"
               phx-value-id={rule.id}
-              class="cursor-pointer text-left after:absolute after:inset-0"
+              class="row-link text-left"
             ><.conditions groups={rule.groups} accounts={@accounts} /></button>
             <span :if={built_in?(rule)} class="text-muted">All transactions</span>
           </div>
@@ -363,7 +363,7 @@ defmodule SenseWeb.RulesLive do
         {case @match_count do
           nil -> "Fill in the conditions to see what matches"
           1 -> "Matches 1 transaction"
-          count -> "Matches #{count} transactions"
+          count -> "Matches #{whole_number(count)} transactions"
         end}
       </:subtitle>
       <form id="rule-form" phx-change="change" phx-submit="save" class="space-y-5">

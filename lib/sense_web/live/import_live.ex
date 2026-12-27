@@ -88,7 +88,7 @@ defmodule SenseWeb.ImportLive do
      |> reset()
      |> assign(
        imports: CsvImport.list_imports(socket.assigns.user_id),
-       message: "Added #{preview.new_count} transactions."
+       message: "Added #{whole_number(preview.new_count)} transactions."
      )}
   end
 
@@ -189,10 +189,10 @@ defmodule SenseWeb.ImportLive do
           </div>
 
           <p class="mb-2">
-            {@preview.new_count} new transactions<span :if={
+            {whole_number(@preview.new_count)} new transactions<span :if={
               length(@preview.matched) > @preview.new_count
             }>
-              · {length(@preview.matched) - @preview.new_count} already in this account
+              · {whole_number(length(@preview.matched) - @preview.new_count)} already in this account
             </span><span
               :if={@preview.errors != []}
               class="text-negative"
@@ -244,12 +244,12 @@ defmodule SenseWeb.ImportLive do
           <li :for={import <- @imports} class="flex gap-4 py-1.5">
             <span class="text-muted">{short_date(import.created_at)}</span>
             <span>{import.account_name}</span>
-            <span class="ml-auto">{import.transaction_count} transactions</span>
+            <span class="ml-auto">{whole_number(import.transaction_count)} transactions</span>
             <button
               type="button"
               phx-click="undo"
               phx-value-id={import.id}
-              data-confirm={"Delete the #{import.transaction_count} transactions from this import? Your changes to them are lost too."}
+              data-confirm={"Delete the #{whole_number(import.transaction_count)} transactions from this import? Your changes to them are lost too."}
               class="button-link"
             >Undo</button>
           </li>

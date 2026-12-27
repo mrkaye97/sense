@@ -10,6 +10,9 @@ defmodule SenseWeb.Format do
     if Decimal.positive?(amount), do: "+" <> money(amount), else: money(amount)
   end
 
+  @doc "Formats a count as 1,234."
+  def whole_number(count), do: count |> Decimal.new() |> number(0)
+
   def quantity(quantity),
     do: quantity |> Decimal.round(4) |> Decimal.normalize() |> Decimal.to_string(:normal)
 
@@ -17,7 +20,8 @@ defmodule SenseWeb.Format do
 
   def percent(part, whole) do
     percent = part |> Decimal.div(Decimal.abs(whole)) |> Decimal.mult(100) |> Decimal.round(1)
-    String.replace("#{percent}%", "-", "−")
+    sign = if Decimal.compare(percent, 0) == :lt, do: "−", else: ""
+    "#{sign}#{Decimal.abs(percent)}%"
   end
 
   def short_date(date), do: Calendar.strftime(date, "%b %-d, %Y")

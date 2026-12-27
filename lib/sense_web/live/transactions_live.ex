@@ -92,7 +92,7 @@ defmodule SenseWeb.TransactionsLive do
           type="search"
           name="search"
           value={@filters.search}
-          placeholder="Search names and notes"
+          placeholder="Search name or note"
           aria-label="Search"
           phx-debounce="200"
           class="field w-48"
@@ -117,8 +117,20 @@ defmodule SenseWeb.TransactionsLive do
           selected={@filters.type}
           options={[{"expense", "Expenses"}, {"income", "Income"}, {"transfer", "Transfers"}]}
         />
-        <input type="date" name="from" value={@filters.from} aria-label="From" class="field" />
-        <input type="date" name="to" value={@filters.to} aria-label="To" class="field" />
+        <input
+          type="date"
+          name="from"
+          value={@filters.from}
+          aria-label="From"
+          class={["field", @filters.from == nil && "text-muted"]}
+        />
+        <input
+          type="date"
+          name="to"
+          value={@filters.to}
+          aria-label="To"
+          class={["field", @filters.to == nil && "text-muted"]}
+        />
         <.filter_select
           name="sort"
           label="Newest first"
@@ -134,7 +146,9 @@ defmodule SenseWeb.TransactionsLive do
       </form>
       <div class="my-4 flex min-h-7.5 flex-wrap items-center gap-3 text-muted">
         <p id="transaction-totals">
-          {@totals.count} transactions · {money(@totals.income)} in · {money(@totals.expenses)} out
+          {whole_number(@totals.count)} transactions · {money(@totals.income)} in · {money(
+            @totals.expenses
+          )} out
         </p>
         <.link
           :if={@filters != %Filters{sort: @filters.sort}}
@@ -182,7 +196,11 @@ defmodule SenseWeb.TransactionsLive do
 
   defp filter_select(assigns) do
     ~H"""
-    <select name={@name} aria-label={@label} class="field w-36">
+    <select
+      name={@name}
+      aria-label={@label}
+      class={["field w-36", @selected in [nil, ""] && "text-muted"]}
+    >
       <option value="">{@label}</option>
       <option :for={{value, text} <- @options} value={value} selected={value == @selected}>
         {text}

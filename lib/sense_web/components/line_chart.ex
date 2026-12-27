@@ -119,6 +119,25 @@ defmodule SenseWeb.LineChart do
             style={"left: #{List.last(@main_line.points).x}%; top: #{List.last(@main_line.points).y}%"}
           ></span>
           <span
+            :for={line <- @lines}
+            data-pointer-dot
+            hidden
+            class={["pointer-events-none absolute -m-1 size-2 rounded-full bg-current", line.class]}
+          ></span>
+          <div
+            data-tooltip
+            hidden
+            class="pointer-events-none absolute top-0 z-10 rounded-md border border-edge bg-raised px-3 py-2 whitespace-nowrap shadow-lg shadow-black/30"
+          >
+            <div class="grid grid-cols-[auto_auto_auto] items-center gap-x-2 gap-y-0.5">
+              <div :for={line <- @lines} data-row class="contents">
+                <span class={["w-3 border-t-2 border-current", line.class]}></span>
+                <span data-label></span>
+                <span data-text class="pl-2 text-right text-text"></span>
+              </div>
+            </div>
+          </div>
+          <span
             :for={{y, text} <- @y_labels}
             class="absolute left-full ml-2.5 -translate-y-1/2"
             style={"top: #{y}%"}
@@ -136,7 +155,6 @@ defmodule SenseWeb.LineChart do
           >{text}</span>
         </div>
       </div>
-      <p data-pointer-text class="h-5 text-muted" aria-live="off"></p>
     </figure>
     <script :type={Phoenix.LiveView.ColocatedHook} name=".ShowPointUnderPointer">
       export default {
@@ -147,20 +165,33 @@ defmodule SenseWeb.LineChart do
             const nearestPoints = JSON.parse(this.el.dataset.lines)
               .map(points => points.find((point, index) =>
                 index === points.length - 1 ? x <= point.x + 2 : x < (point.x + points[index + 1].x) / 2))
-              .filter(Boolean)
             this.show(nearestPoints)
           })
           this.el.addEventListener("pointerleave", () => this.show([]))
         },
         show(points) {
+          const first = points.find(Boolean)
           const line = this.el.querySelector("[data-pointer-line]")
-          line.setAttribute("visibility", points.length ? "visible" : "hidden")
-          if (points.length) {
-            line.setAttribute("x1", points[0].x)
-            line.setAttribute("x2", points[0].x)
-          }
-          this.el.querySelector("[data-pointer-text]").textContent =
-            points.map(point => `${point.label}: ${point.text}`).join("  ·  ")
+          const tooltip = this.el.querySelector("[data-tooltip]")
+          line.setAttribute("visibility", first ? "visible" : "hidden")
+          tooltip.hidden = !first
+          this.el.querySelectorAll("[data-pointer-dot]").forEach((dot, index) => {
+            const point = points[index]
+            dot.hidden = !point
+            if (point) Object.assign(dot.style, {left: `${point.x}%`, top: `${point.y}%`})
+          })
+          if (!first) return
+          line.setAttribute("x1", first.x)
+          line.setAttribute("x2", first.x)
+          tooltip.style.left = `${first.x}%`
+          tooltip.style.translate = first.x > 50 ? "calc(-100% - 0.75rem)" : "0.75rem"
+          tooltip.querySelectorAll("[data-row]").forEach((row, index) => {
+            const point = points[index]
+            row.hidden = !point
+            if (!point) return
+            row.querySelector("[data-label]").textContent = point.label
+            row.querySelector("[data-text]").textContent = point.text
+          })
         }
       }
     </script>

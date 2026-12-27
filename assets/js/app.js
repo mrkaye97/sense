@@ -14,9 +14,31 @@ const liveSocket = new LiveSocket("/live", Socket, {
 })
 
 // Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#2759a8"}, shadowColor: "rgba(0, 0, 0, .3)"})
+topbar.config({barColors: {0: "#98b86e"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
+
+// Asks with the app's own dialog instead of the browser's. phoenix_html sends this event for
+// every click and does nothing more when it's cancelled, so "yes" clicks the same element again.
+const confirmDialog = document.getElementById("confirm-dialog")
+const confirmed = new WeakSet()
+document.body.addEventListener("phoenix.link.click", event => {
+  const element = event.target
+  const question = element.getAttribute("data-confirm")
+  if (!question) return
+  event.stopPropagation()
+  if (confirmed.delete(element)) return
+  event.preventDefault()
+  confirmDialog.querySelector("p").textContent = question
+  confirmDialog.querySelector("[value=yes]").textContent = element.textContent.trim()
+  confirmDialog.returnValue = ""
+  confirmDialog.onclose = () => {
+    if (confirmDialog.returnValue !== "yes" || !element.isConnected) return
+    confirmed.add(element)
+    element.click()
+  }
+  confirmDialog.showModal()
+}, true)
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()

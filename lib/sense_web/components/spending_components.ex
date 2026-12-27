@@ -154,14 +154,13 @@ defmodule SenseWeb.SpendingComponents do
     ~H"""
     <div class="flex justify-between gap-3">
       <div class="min-w-0">
-        <p class="truncate" title={@transaction.name}>
-          <button
-            type="button"
-            phx-click="edit_transaction"
-            phx-value-id={@transaction.id}
-            class="cursor-pointer after:absolute after:inset-0"
-          >{@transaction.name}</button>
-        </p>
+        <button
+          type="button"
+          phx-click="edit_transaction"
+          phx-value-id={@transaction.id}
+          title={@transaction.name}
+          class="row-link block max-w-full truncate"
+        >{@transaction.name}</button>
         <p class="truncate text-xs text-muted">
           {Calendar.strftime(@transaction.date, "%b %-d")} · {@transaction.account_name}<span :if={
             @transaction[:pending]
@@ -255,23 +254,14 @@ defmodule SenseWeb.SpendingComponents do
       <ul id="months" class="grid grid-cols-12 gap-1 text-center text-xs">
         <li :for={row <- @rows}>
           <div class="group relative flex h-28 gap-0.5 border-b border-line">
-            <div
-              class={[
-                "pointer-events-none absolute bottom-full z-10 mb-1 hidden rounded-md border border-edge bg-raised px-3 py-2 text-left whitespace-nowrap group-hover:block group-has-focus-visible:block",
-                tooltip_position(row.month.month)
+            <.bar_tooltip
+              title={Calendar.strftime(row.month, "%B")}
+              class={tooltip_position(row.month.month)}
+              rows={[
+                {"bg-expenses", @year - 1, money(row.previous)},
+                {"bg-income", @year, money(row.total)}
               ]}
-              aria-hidden="true"
-            >
-              <p class="mb-1 text-muted">{Calendar.strftime(row.month, "%B")}</p>
-              <div class="grid grid-cols-[auto_auto_auto] items-center gap-x-2 gap-y-0.5">
-                <span class="size-2.5 rounded-xs bg-expenses"></span>
-                <span>{@year - 1}</span>
-                <span class="pl-2 text-right">{money(row.previous)}</span>
-                <span class="size-2.5 rounded-xs bg-income"></span>
-                <span>{@year}</span>
-                <span class="pl-2 text-right">{money(row.total)}</span>
-              </div>
-            </div>
+            />
             <.link
               :for={
                 {month, amount, bar_class} <- [
@@ -346,14 +336,16 @@ defmodule SenseWeb.SpendingComponents do
         <thead>
           <tr class="text-muted">
             <th class="pb-1 text-left font-normal">Category</th>
-            <th class="hidden sm:table-cell sm:w-1/4"></th>
+            <th class="hidden w-1/4 md:table-cell lg:hidden xl:table-cell"></th>
             <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
-            <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Before</th>
+            <th class="hidden pb-1 text-right font-normal whitespace-nowrap sm:table-cell sm:w-30">
+              {DateRange.previous_heading(@range)}
+            </th>
             <th class="pb-1 text-right font-normal sm:w-28">Change</th>
           </tr>
         </thead>
         <tbody>
-          <tr :for={row <- @rows}>
+          <tr :for={row <- @rows} class="clickable-row">
             <td class="py-1.5 pr-4">
               <.link
                 navigate={
@@ -363,7 +355,7 @@ defmodule SenseWeb.SpendingComponents do
                     else: uncategorized_path(@range)
                   )
                 }
-                class="flex items-center gap-2.5 hover:underline"
+                class="row-link flex items-center gap-2.5"
               >
                 <.category_icon
                   name={row.category && row.category.name}
@@ -371,7 +363,7 @@ defmodule SenseWeb.SpendingComponents do
                 />{if row.category, do: row.category.name, else: "Uncategorized"}
               </.link>
             </td>
-            <td class="hidden w-1/4 pr-6 sm:table-cell">
+            <td class="hidden w-1/4 pr-6 md:table-cell lg:hidden xl:table-cell">
               <div
                 class="h-1.5 rounded-full bg-faint"
                 style={"width: #{percent_of(row.spent, @largest)}%"}

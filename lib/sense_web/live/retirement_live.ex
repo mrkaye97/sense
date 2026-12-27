@@ -478,11 +478,22 @@ defmodule SenseWeb.RetirementLive do
         over the last 12 months. The plan uses {share(@planned)}, marked with a line.
       </p>
       <ul class="mt-4 grid grid-cols-12 gap-1 text-center text-xs">
-        <li
-          :for={row <- @rates}
-          title={"#{month(row.month)}: income #{money(row.income)}, spending #{money(row.spending)}"}
-        >
-          <div class="relative flex h-32 items-end border-b border-line">
+        <li :for={{row, index} <- Enum.with_index(@rates)}>
+          <div class="group relative flex h-32 items-end border-b border-line hover:bg-raised">
+            <.bar_tooltip
+              title={month(row.month)}
+              class={
+                cond do
+                  index < 3 -> "left-0"
+                  index > 8 -> "right-0"
+                  true -> "left-1/2 -translate-x-1/2"
+                end
+              }
+              rows={[
+                {"bg-income", "Income", money(row.income)},
+                {"bg-expenses", "Spending", money(row.spending)}
+              ]}
+            />
             <div
               :if={row.rate && row.rate > 0}
               class="mx-auto w-full max-w-5 rounded-t bg-income"
@@ -554,7 +565,7 @@ defmodule SenseWeb.RetirementLive do
           aria-label="Amount a month"
           class="field w-20 text-right"
         />
-        <select name="direction" aria-label="Less or more" class="field">
+        <select name="direction" aria-label="Less or more" class="field w-20">
           <option value="less" selected={@spend_less["direction"] == "less"}>less</option>
           <option value="more" selected={@spend_less["direction"] == "more"}>more</option>
         </select>
@@ -608,7 +619,7 @@ defmodule SenseWeb.RetirementLive do
   defp simulation_status(%{ok?: true}, false), do: "Updating…"
 
   defp simulation_status(_chances, false),
-    do: "Running #{RetirementSimulation.paths()} simulations…"
+    do: "Running #{whole_number(RetirementSimulation.paths())} simulations…"
 
   attr :chances, :map, required: true, doc: "nil until the first simulation is done"
   attr :returns_and_savings_rates, :list, required: true
@@ -626,7 +637,7 @@ defmodule SenseWeb.RetirementLive do
           label={"Retiring in #{@retirement_year}"}
           value={if @chances, do: share(@chances.success), else: placeholder(%{class: "h-5 w-14"})}
         >
-          {"of #{RetirementSimulation.paths()} simulations, with yearly returns varying by #{percent_value(@plan.return_volatility)}%"}
+          {"of #{whole_number(RetirementSimulation.paths())} simulations, with yearly returns varying by #{percent_value(@plan.return_volatility)}%"}
         </.figure>
         <.figure
           label="The same returns with the worst years right after retiring"
@@ -778,7 +789,7 @@ defmodule SenseWeb.RetirementLive do
     <form id="stream-form" phx-submit="save_stream" class="flex flex-wrap items-end gap-2 py-2">
       <label>
         <span class="block text-muted">Type</span>
-        <select name="kind" class="field">
+        <select name="kind" class="field w-40">
           <option
             :for={kind <- ~w(expense income one_off)}
             value={kind}

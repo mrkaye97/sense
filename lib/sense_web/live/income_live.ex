@@ -158,7 +158,9 @@ defmodule SenseWeb.IncomeLive do
               <tr class="text-muted">
                 <th class="pb-1 text-left font-normal">Name</th>
                 <th class="w-26 pb-1 text-right font-normal">Income</th>
-                <th class="w-26 pb-1 text-right font-normal">Before</th>
+                <th class="w-30 pb-1 text-right font-normal whitespace-nowrap">
+                  {DateRange.previous_heading(@range)}
+                </th>
               </tr>
             </thead>
             <tbody>

@@ -125,7 +125,7 @@ defmodule SenseWeb.CategoryModal do
   defp title(%{category: category}), do: category.name
 
   defp transactions(1), do: "1 transaction"
-  defp transactions(count), do: "#{count} transactions"
+  defp transactions(count), do: "#{whole_number(count)} transactions"
 
   def render(assigns) do
     ~H"""

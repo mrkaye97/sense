@@ -33,7 +33,7 @@ defmodule SenseWeb.CoreComponents do
   def date_range_select(assigns) do
     ~H"""
     <form id={@id} phx-change="choose_first_day">
-      <select name="from" aria-label={@label} class="field">
+      <select name="from" aria-label={@label} class="field w-42">
         <%= for {year, ranges} <- @options do %>
           <option
             :for={{first_day, label} <- ranges}
@@ -199,6 +199,32 @@ defmodule SenseWeb.CoreComponents do
     """
   end
 
+  attr :title, :string, required: true
+  attr :class, :string, default: "left-1/2 -translate-x-1/2"
+  attr :rows, :list, required: true, doc: "`{swatch class or nil, label, value}`"
+
+  @doc "Shows while the pointer or keyboard focus is in the surrounding `group relative`."
+  def bar_tooltip(assigns) do
+    ~H"""
+    <div
+      class={[
+        "pointer-events-none absolute bottom-full z-10 mb-1 hidden rounded-md border border-edge bg-raised px-3 py-2 text-left text-xs whitespace-nowrap shadow-lg shadow-black/30 group-hover:block group-has-focus-visible:block",
+        @class
+      ]}
+      aria-hidden="true"
+    >
+      <p class="mb-1 text-muted">{@title}</p>
+      <div class="grid grid-cols-[auto_auto_auto] items-center gap-x-2 gap-y-0.5">
+        <%= for {swatch, label, value} <- @rows do %>
+          <span class={["size-2.5 rounded-xs", swatch]}></span>
+          <span>{label}</span>
+          <span class="pl-2 text-right">{value}</span>
+        <% end %>
+      </div>
+    </div>
+    """
+  end
+
   attr :entries, :list, required: true
   attr :show_account, :boolean, default: false
   attr :selected_ids, :any, default: nil, doc: "a MapSet, to show a checkbox on every row"
@@ -229,8 +255,9 @@ defmodule SenseWeb.CoreComponents do
         <tr
           :for={entry <- @entries}
           class={[
-            "relative h-10.5",
-            entry.type == "Transaction" && "hover:bg-raised",
+            "h-10.5",
+            entry.type == "Transaction" && "clickable-row",
+            @selected_ids && entry.id in @selected_ids && "bg-raised",
             entry.excluded && "text-muted"
           ]}
         >
@@ -248,16 +275,18 @@ defmodule SenseWeb.CoreComponents do
           <td class="hidden w-26 py-1.5 whitespace-nowrap text-muted sm:table-cell">
             {short_date(entry.date)}
           </td>
-          <td class="truncate py-1.5 pr-3" title={entry.name}>
-            <button
-              :if={entry.type == "Transaction"}
-              type="button"
-              phx-click="edit_transaction"
-              phx-value-id={entry.id}
-              class="cursor-pointer after:absolute after:inset-0"
-            >{entry.name}</button>
-            <span :if={entry.type != "Transaction"}>{entry.name}</span>
-            <span :for={note <- entry_notes(entry)} class="ml-1 text-xs text-muted">{note}</span>
+          <td class="py-1.5 pr-3" title={entry.name}>
+            <div class="flex items-baseline gap-2">
+              <button
+                :if={entry.type == "Transaction"}
+                type="button"
+                phx-click="edit_transaction"
+                phx-value-id={entry.id}
+                class="row-link truncate"
+              >{entry.name}</button>
+              <span :if={entry.type != "Transaction"} class="truncate">{entry.name}</span>
+              <span :for={note <- entry_notes(entry)} class="shrink-0 text-xs text-muted">{note}</span>
+            </div>
             <p class="truncate text-xs text-muted sm:hidden">
               {[short_date(entry.date), entry_category(entry)]
               |> Enum.filter(& &1)

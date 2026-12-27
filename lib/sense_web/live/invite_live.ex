@@ -24,14 +24,24 @@ defmodule SenseWeb.InviteLive do
         <p class="text-muted">
           Each link makes one account, and works for {Invites.days_valid()} days. The new person has their own banks, transactions and budgets. Neither of you can see the other's.
         </p>
-        <input
-          :if={@link}
-          id="invite-link"
-          value={@link}
-          readonly
-          aria-label="Invite link"
-          class="field mt-4 w-full"
-        />
+        <div :if={@link} id="invite-link" phx-hook=".CopyLink" class="mt-4 flex gap-2">
+          <input value={@link} readonly aria-label="Invite link" class="field min-w-0 flex-1" />
+          <button type="button" class="button w-20">Copy</button>
+        </div>
+        <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyLink">
+          export default {
+            mounted() {
+              const input = this.el.querySelector("input")
+              const button = this.el.querySelector("button")
+              button.addEventListener("click", async () => {
+                input.select()
+                await navigator.clipboard.writeText(input.value)
+                button.textContent = "Copied"
+                setTimeout(() => button.textContent = "Copy", 2000)
+              })
+            }
+          }
+        </script>
       </div>
     </Layouts.app>
     """

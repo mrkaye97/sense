@@ -228,16 +228,18 @@ defmodule SenseWeb.CategoryLive do
           <tr class="text-muted">
             <th class="pb-1 text-left font-normal">Name</th>
             <th class="pb-1 text-right font-normal">Spent</th>
-            <th class="pb-1 text-right font-normal">Before</th>
+            <th class="pb-1 pl-3 text-right font-normal whitespace-nowrap">
+              {DateRange.previous_heading(@range)}
+            </th>
           </tr>
         </thead>
         <tbody>
-          <tr :for={row <- @rows}>
+          <tr :for={row <- @rows} class={row.id != @category.id && "clickable-row"}>
             <td class="py-1.5 pr-3">
               <.link
                 :if={row.id != @category.id}
                 patch={category_path(row.id, DateRange.to_params(@range), @compares_with_last_year)}
-                class="hover:underline"
+                class="row-link"
               >{row.name}</.link>
               <span :if={row.id == @category.id} class="text-muted">{row.name}</span>
             </td>
@@ -264,7 +266,7 @@ defmodule SenseWeb.CategoryLive do
       <ul>
         <li
           :for={transaction <- @transactions}
-          class="relative flex items-center gap-3 py-2 hover:bg-raised"
+          class="clickable-row flex items-center gap-3 py-2"
         >
           <.category_icon
             name={@category.parent_name || @category.name}

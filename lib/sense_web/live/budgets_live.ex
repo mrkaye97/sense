@@ -180,6 +180,7 @@ defmodule SenseWeb.BudgetsLive do
                 id="expected-income-amount"
                 label="Expected income"
                 amount={@budget.expected_income || 0}
+                class="w-20"
               /> expected
             </form>
           </.figure>
@@ -264,7 +265,7 @@ defmodule SenseWeb.BudgetsLive do
     <.section title={"Budgets for all of #{@year}"} class="mt-9">
       <:actions>
         <form id="add-yearly" phx-change="add_yearly">
-          <select name="category_id" aria-label="Add a yearly budget" class="field">
+          <select name="category_id" aria-label="Add a yearly budget" class="field w-52">
             <option value="">Add a category</option>
             <option
               :for={category <- Enum.sort_by(@monthly_categories, & &1.name)}
@@ -319,14 +320,14 @@ defmodule SenseWeb.BudgetsLive do
                 />
               </form>
             </td>
-            <td class="pl-2 text-right sm:pl-3">{money(category.spent)}</td>
+            <td class="pl-1 text-right whitespace-nowrap sm:pl-3">{money(category.spent)}</td>
             <td class={[
-              "pl-2 text-right sm:pl-3",
+              "pl-1 text-right whitespace-nowrap sm:pl-3",
               Decimal.negative?(category.left) && "text-negative"
             ]}>
               {money(category.left)}
             </td>
-            <td class="pl-2 text-right sm:pl-6">
+            <td class="pl-1 text-right sm:pl-6">
               <button
                 type="button"
                 phx-click="delete_yearly"
@@ -367,7 +368,7 @@ defmodule SenseWeb.BudgetsLive do
         </form>
       </td>
       <td class="hidden text-right sm:table-cell">
-        <label class="inline-flex items-center gap-1.5">
+        <label class="inline-flex items-center gap-1.5 align-middle">
           <span :if={@category.carries_over}>{money(@category.carried_over)}</span>
           <input
             type="checkbox"
@@ -379,21 +380,28 @@ defmodule SenseWeb.BudgetsLive do
           />
         </label>
       </td>
-      <td class="pl-2 text-right sm:pl-3">{money(@category.spent)}</td>
+      <td class="pl-1 text-right whitespace-nowrap sm:pl-3">{money(@category.spent)}</td>
       <td class={[
-        "pl-2 text-right sm:pl-3",
+        "pl-1 text-right whitespace-nowrap sm:pl-3",
         Decimal.negative?(@category.left) && "text-negative"
       ]}>
         {money(@category.left)}
       </td>
-      <td class="pl-2 text-right sm:pl-6">
+      <td class="pl-1 text-right sm:pl-6">
         <button
           type="button"
           phx-click="edit_category"
           phx-value-id={@category.id}
           aria-label={"Edit #{@category.name}"}
-          class="button-link"
-        >Edit</button>
+          title={"Edit #{@category.name}"}
+          class="button-link py-1 align-middle"
+        ><svg
+          viewBox="0 0 24 24"
+          class="size-4 fill-none stroke-current stroke-[1.8]"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        ><path d="M4 20l1-4L16.5 4.5l3 3L8 19z" /></svg></button>
       </td>
     </tr>
     """
@@ -402,6 +410,7 @@ defmodule SenseWeb.BudgetsLive do
   attr :id, :string, required: true
   attr :label, :string, required: true
   attr :amount, :any, required: true
+  attr :class, :string, default: "w-14 sm:w-20"
 
   defp amount_input(assigns) do
     ~H"""
@@ -418,7 +427,7 @@ defmodule SenseWeb.BudgetsLive do
       inputmode="decimal"
       phx-debounce="blur"
       aria-label={@label}
-      class="field w-14 text-right sm:w-20"
+      class={["field text-right", @class]}
     />
     """
   end

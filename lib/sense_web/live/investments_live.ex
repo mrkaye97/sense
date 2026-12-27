@@ -93,7 +93,9 @@ defmodule SenseWeb.InvestmentsLive do
               value={signed_money(@gain)}
               class={sign_class(@gain)}
             >
-              {percent(@gain, @cost)} above the {money(@cost, decimals: 0)} it cost
+              {percent(Decimal.abs(@gain), @cost)} {if Decimal.negative?(@gain),
+                do: "below",
+                else: "above"} the {money(@cost, decimals: 0)} it cost
             </.figure>
           </dl>
           <ul class="flex flex-wrap justify-end gap-x-4 text-xs text-muted" aria-hidden="true">
@@ -133,9 +135,9 @@ defmodule SenseWeb.InvestmentsLive do
               </tr>
             </thead>
             <tbody>
-              <tr :for={account <- @accounts}>
+              <tr :for={account <- @accounts} class="clickable-row">
                 <td class="py-1.5 pr-3">
-                  <.link navigate={~p"/accounts/#{account.id}"} class="hover:underline">{account.name}</.link>
+                  <.link navigate={~p"/accounts/#{account.id}"} class="row-link">{account.name}</.link>
                 </td>
                 <td class="hidden text-right sm:table-cell">{signed_money(account.growth.added)}</td>
                 <td class="text-right">{signed_money(account.growth.growth)}</td>
@@ -153,9 +155,9 @@ defmodule SenseWeb.InvestmentsLive do
             <thead>
               <tr class="text-muted">
                 <th class="pb-1 text-left font-normal">Security</th>
-                <th class="hidden sm:table-cell sm:w-1/6"><span class="sr-only">Share</span></th>
+                <th class="hidden w-1/6 lg:table-cell"><span class="sr-only">Share</span></th>
                 <th class="pb-1 text-right font-normal w-16 sm:w-20">Share</th>
-                <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-32">Cost</th>
+                <th class="hidden w-32 pb-1 text-right font-normal md:table-cell">Cost</th>
                 <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-44">Gain</th>
                 <th class="pb-1 text-right font-normal w-28 sm:w-32">Value</th>
               </tr>
@@ -197,7 +199,7 @@ defmodule SenseWeb.InvestmentsLive do
         <span>{@holding.ticker}</span>
         <span class="ml-1 hidden text-muted sm:inline">{@holding.name}</span>
       </td>
-      <td class="hidden pr-3 sm:table-cell sm:w-1/6">
+      <td class="hidden w-1/6 pr-3 lg:table-cell">
         <div
           class="h-1.5 rounded-full bg-investments"
           style={"width: #{@holding.value |> percent_of(@total) |> Decimal.max(0)}%"}
@@ -205,7 +207,7 @@ defmodule SenseWeb.InvestmentsLive do
         </div>
       </td>
       <td class="w-16 text-right text-muted sm:w-20">{percent(@holding.value, @total)}</td>
-      <td class="hidden text-right text-muted sm:table-cell sm:w-32">
+      <td class="hidden w-32 text-right text-muted md:table-cell">
         {if @holding.cost, do: money(@holding.cost), else: "–"}
       </td>
       <td class="hidden text-right sm:table-cell sm:w-44">
