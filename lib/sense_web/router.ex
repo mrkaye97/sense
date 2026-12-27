@@ -8,6 +8,15 @@ defmodule SenseWeb.Router do
     plug :put_root_layout, html: {SenseWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug :extend_signed_in_session
+  end
+
+  # The cookie is only sent again, with a new expiry date, when the session is written to.
+  defp extend_signed_in_session(conn, _options) do
+    case get_session(conn, :user_id) do
+      nil -> conn
+      user_id -> put_session(conn, :user_id, user_id)
+    end
   end
 
   pipeline :api do

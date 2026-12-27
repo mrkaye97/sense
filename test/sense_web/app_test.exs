@@ -55,6 +55,10 @@ defmodule SenseWeb.AppTest do
     Repo.query!("update accounts set subtype = 'checking' where id = $1", [checking])
     insert_account("Savings", "Depository", 50)
 
+    # Every page load makes the sign-in last longer.
+    assert %{max_age: seconds} = get(conn, ~p"/").resp_cookies["_sense_key"]
+    assert seconds > 90 * 24 * 60 * 60
+
     {:ok, dashboard, html} = live(conn, ~p"/")
     assert html =~ "$750.00"
     # Net cash leaves out the savings.

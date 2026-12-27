@@ -8,7 +8,8 @@ defmodule SenseWeb.Endpoint do
     store: :cookie,
     key: "_sense_key",
     signing_salt: "hrxUM3nG",
-    same_site: "Lax"
+    same_site: "Lax",
+    max_age: 180 * 24 * 60 * 60
   ]
 
   socket "/live", Phoenix.LiveView.Socket,
