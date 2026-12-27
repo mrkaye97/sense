@@ -57,7 +57,7 @@ defmodule Sense.Accounts do
   def current_holdings(account_ids) do
     Repo.rows!(
       """
-      select h.account_id, h.security_id, s.ticker, s.name, h.quantity, h.price, h.amount, h.date,
+      select h.account_id, h.security_id, s.ticker, s.name, s.maturity_date, h.quantity, h.price, h.amount, h.date,
              coalesce(h.average_cost, p.average_cost) as average_cost
       from bank_holdings h
       join securities s on s.id = h.security_id
@@ -72,6 +72,14 @@ defmodule Sense.Accounts do
       """,
       [account_ids]
     )
+  end
+
+  @doc "Certificates of deposit and bonds, the next one to mature first."
+  def list_maturing_holdings(account_ids) do
+    account_ids
+    |> current_holdings()
+    |> Enum.filter(& &1.maturity_date)
+    |> Enum.sort_by(& &1.maturity_date, Date)
   end
 
   @doc "Newest first. A nil account or date doesn't filter."

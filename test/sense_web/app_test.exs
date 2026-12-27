@@ -2,6 +2,7 @@ defmodule SenseWeb.AppTest do
   use SenseWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
+  import Swoosh.TestAssertions
 
   alias Sense.{
     Categories,
@@ -193,6 +194,29 @@ defmodule SenseWeb.AppTest do
 
     {:ok, income, _html} = live(conn, ~p"/income?by=month")
     refute has_element?(income, "td", "Venmo")
+  end
+
+  test "the weekly email goes to people who asked for it", %{conn: conn, card: card} do
+    insert_transaction(card, "Bike shop", 45, "standard", nil, 2)
+
+    send_scheduled = fn ->
+      :ok = SenseWeb.WeeklyEmail.perform(%Oban.Job{args: %{}})
+      Oban.drain_queue(queue: :sync)
+    end
+
+    send_scheduled.()
+    assert_no_email_sent()
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, settings, _html} = live(conn, ~p"/settings")
+    settings |> element("#weekly-email") |> render_click()
+    send_scheduled.()
+
+    assert_email_sent(fn email ->
+      assert [{_, "person@example.com"}] = email.to
+      assert email.html_body =~ "$45.00"
+      assert email.html_body =~ "without a category"
+    end)
   end
 
   test "a card's credits are compared with its fee for each membership year", %{

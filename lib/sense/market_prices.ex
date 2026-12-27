@@ -88,7 +88,8 @@ defmodule Sense.MarketPrices do
       join securities s on s.id = n.security_id
       cross join clock
       left join known k on k.security_id = s.id
-      where (s.failed_fetch_at is null or s.failed_fetch_at < now() - $3::int * interval '1 day')
+      where s.maturity_date is null
+        and (s.failed_fetch_at is null or s.failed_fetch_at < now() - $3::int * interval '1 day')
         and (n.needed_until = $1 or k.last_quote_date is null)
         and (
           s.prices_fetched_at is null

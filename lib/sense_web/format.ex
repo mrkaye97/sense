@@ -25,7 +25,18 @@ defmodule SenseWeb.Format do
   end
 
   def short_date(date), do: Calendar.strftime(date, "%b %-d, %Y")
+  def day_and_month(date), do: Calendar.strftime(date, "%b %-d")
   def month(date), do: Calendar.strftime(date, "%B %Y")
+
+  @doc "Why `Sense.TransactionWarnings` lists a charge."
+  def warning_text(%{kind: "duplicate", transaction: transaction}),
+    do: "#{money(transaction.amount)} appears twice, #{day_and_month(transaction.date)}"
+
+  def warning_text(%{kind: "price_increase", transaction: transaction} = warning),
+    do: "Went up from #{money(warning.previous_amount)} to #{money(transaction.amount)}"
+
+  def warning_text(%{kind: "missing", transaction: transaction}),
+    do: "Usually monthly, last paid #{day_and_month(transaction.date)}"
 
   def account_type("Depository"), do: "Cash"
   def account_type("Investment"), do: "Investments"

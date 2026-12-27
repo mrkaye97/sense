@@ -58,7 +58,9 @@ defmodule Sense.MixProject do
       {:bcrypt_elixir, "~> 3.0"},
       {:nimble_csv, "~> 1.2"},
       {:oban, "~> 2.24"},
-      {:req, "~> 0.7.5"}
+      {:req, "~> 0.7.5"},
+      {:swoosh, "~> 1.32"},
+      {:gen_smtp, "~> 1.3"}
     ]
   end
 

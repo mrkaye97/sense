@@ -19,6 +19,7 @@ If you need anything beyond that, I'd recommend using [Sure](https://github.com/
 - **Budgets.** These are monthly by default, and a category can carry over whatever's left to the next month (overspending isn't carried). For uneven spending like travel, you can set a budget for the whole year instead.
 - **Spending and income reports.** Spending by category and income by source, compared with earlier months and years. You can also split a transaction, or spread a yearly charge over twelve months.
 - **Investments.** Holdings across all of your accounts, and how much they've grown _without counting the money you put in_.
+- **A weekly email, if you want one.** What you spent, charges worth checking, transactions to review, banks that stopped syncing, and CDs or bonds that are about to mature. Everyone turns it on for themselves in Settings.
 - **Accounts Plaid can't reach.** You enter the balance every now and then, and Sense can add your 401(k) contributions every payday in between.
 - **Retirement planning.** A year-by-year forecast plus 5,000 simulated market histories, compared with how much you've really been saving, as opposed to how much you think you have.
 - **Multiple people.** Everyone gets their own account, and nobody can see anyone else's finances.
@@ -68,6 +69,12 @@ I run Sense on a Raspberry Pi. `docker build -t sense .` builds an image that li
 - `DB_HOST`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB`, plus `DB_PORT` if it isn't 5432
 - `APP_DOMAIN`, which is the domain you're serving it from, over HTTPS
 - `SECRET_KEY_BASE`, which also encrypts everyone's Plaid keys and access tokens. **If you change it, everyone will need to add their keys and connect their banks again.**
+
+To send the weekly emails, it also needs an SMTP server. Without these, everything else still works:
+
+- `SMTP_HOST`, `SMTP_USERNAME`, and `SMTP_PASSWORD`. For Gmail, that's `smtp.gmail.com`, your address, and an app password
+- `SMTP_PORT`, if it isn't 587
+- `SMTP_FROM`, if emails should come from a different address than `SMTP_USERNAME`
 
 ## Letting people sign up
 

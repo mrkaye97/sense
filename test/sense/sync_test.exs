@@ -3,7 +3,7 @@ defmodule Sense.SyncTest do
 
   import ExUnit.CaptureLog
 
-  alias Sense.{AccountHistory, Banks, Repo, Sync, Today, TokenEncryption}
+  alias Sense.{AccountHistory, Accounts, Banks, Repo, Sync, Today, TokenEncryption}
 
   setup do
     [user] =
@@ -109,11 +109,26 @@ defmodule Sense.SyncTest do
 
     securities = [
       %{"security_id" => "cash", "ticker_symbol" => "CUR:USD", "type" => "cash"},
-      %{"security_id" => "bond", "ticker_symbol" => nil, "name" => "Town bond", "type" => "other"}
+      %{
+        "security_id" => "bond",
+        "ticker_symbol" => nil,
+        "name" => "Town bond",
+        "type" => "other"
+      },
+      %{
+        "security_id" => "cd 1",
+        "ticker_symbol" => "BANK.CD.5.10",
+        "name" => "BANK CD 5.10000 10/16/2029"
+      },
+      %{
+        "security_id" => "cd 2",
+        "ticker_symbol" => "BANK.CD.5.10",
+        "name" => "BANK CD 5.10000 10/01/2031"
+      }
     ]
 
     holdings =
-      for {id, value} <- [{"cash", 40}, {"bond", 200}] do
+      for {id, value} <- [{"cash", 40}, {"bond", 200}, {"cd 1", 10}, {"cd 2", 20}] do
         %{
           "account_id" => "broker",
           "security_id" => id,
@@ -127,12 +142,20 @@ defmodule Sense.SyncTest do
     stub_plaid(accounts, "position 1", %{}, holdings, securities)
     assert Sync.run() == []
 
-    assert %{"broker" => "740"} = balances()
+    assert %{"broker" => "770"} = balances()
 
     assert [balance] =
              Repo.rows!("select cash_balance from balances where date = $1", [today])
 
     assert Decimal.equal?(balance.cash_balance, 40)
+
+    # The bank gives both certificates of deposit the same ticker.
+    [account] = Repo.rows!("select id from accounts")
+
+    assert [
+             %{ticker: "BANK CD 5.10000 10/16/2029", maturity_date: ~D[2029-10-16]},
+             %{maturity_date: ~D[2031-10-01]}
+           ] = Accounts.list_maturing_holdings([account.id])
   end
 
   test "a certificate of deposit that matures doesn't change what the account was worth", %{

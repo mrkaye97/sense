@@ -99,6 +99,7 @@ defmodule SenseWeb.Router do
       live "/rules", RulesLive
       live "/import", ImportLive
       live "/invite", InviteLive
+      live "/settings", SettingsLive
     end
   end
 end

@@ -15,6 +15,9 @@ config :sense, Sense.Repo,
 
 config :sense, Oban, testing: :manual
 
+config :sense, email_from: "sense@example.com"
+config :sense, Sense.Mailer, adapter: Swoosh.Adapters.Test
+
 config :sense, :plaid,
   url: "https://plaid.test",
   request: [plug: {Req.Test, Sense.Plaid}, retry: false]

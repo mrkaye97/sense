@@ -30,7 +30,10 @@ defmodule SenseWeb.Layouts do
         >
           <summary class={[
             "gap-1 py-1 before:order-1 before:rotate-0 hover:text-text",
-            if(@current_page in [:rules, :import, :invite], do: "text-text", else: "text-muted")
+            if(@current_page in [:rules, :import, :invite, :settings],
+              do: "text-text",
+              else: "text-muted"
+            )
           ]}>
             More
           </summary>
@@ -61,6 +64,7 @@ defmodule SenseWeb.Layouts do
     <.nav_link to={~p"/rules"} current={@current_page == :rules}>Rules</.nav_link>
     <.nav_link to={~p"/import"} current={@current_page == :import}>Import</.nav_link>
     <.nav_link to={~p"/invite"} current={@current_page == :invite} class="lg:ml-auto">Invite</.nav_link>
+    <.nav_link to={~p"/settings"} current={@current_page == :settings}>Settings</.nav_link>
     <.link href={~p"/sign-out"} method="delete" class="py-1 text-muted hover:text-text">Sign out</.link>
     """
   end

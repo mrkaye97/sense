@@ -491,17 +491,6 @@ defmodule SenseWeb.DashboardLive do
     """
   end
 
-  defp warning_text(%{kind: "duplicate", transaction: transaction}),
-    do: "#{money(transaction.amount)} appears twice, #{day(transaction.date)}"
-
-  defp warning_text(%{kind: "price_increase", transaction: transaction} = warning),
-    do: "Went up from #{money(warning.previous_amount)} to #{money(transaction.amount)}"
-
-  defp warning_text(%{kind: "missing", transaction: transaction}),
-    do: "Usually monthly, last paid #{day(transaction.date)}"
-
-  defp day(date), do: Calendar.strftime(date, "%b %-d")
-
   attr :transactions, :list, required: true, doc: "the ones on screen"
   attr :all, :list, required: true
   attr :chosen_category_ids, :map, required: true, doc: "by transaction id, not saved yet"

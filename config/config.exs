@@ -26,6 +26,10 @@ config :sense, Oban,
 config :sense, :plaid, url: "https://production.plaid.com"
 config :sense, :market_prices, []
 
+config :sense, Sense.Mailer, adapter: Swoosh.Adapters.Local
+# Only needed by adapters that send over HTTP.
+config :swoosh, api_client: false
+
 # Configure the endpoint
 config :sense, SenseWeb.Endpoint,
   url: [host: "localhost"],

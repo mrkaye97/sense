@@ -17,7 +17,8 @@ defmodule SenseWeb.InvestmentsLive do
     daily_values =
       Investments.daily_values(user_id, Period.first_date(period, user_id, today), today)
 
-    holdings = accounts |> Enum.map(& &1.id) |> Accounts.current_holdings()
+    account_ids = Enum.map(accounts, & &1.id)
+    holdings = Accounts.current_holdings(account_ids)
 
     {:noreply,
      socket
@@ -25,6 +26,8 @@ defmodule SenseWeb.InvestmentsLive do
        page_title: "Investments",
        period: period,
        total: total(accounts, & &1.balance),
+       today: today,
+       maturing: Accounts.list_maturing_holdings(account_ids),
        days: Investments.total_daily_values(daily_values),
        accounts:
          for(
@@ -150,6 +153,31 @@ defmodule SenseWeb.InvestmentsLive do
           </table>
         </.section>
 
+        <.section :if={@maturing != []} title="Maturing">
+          <table id="maturing" class="w-full">
+            <thead>
+              <tr class="text-muted">
+                <th class="pb-1 text-left font-normal">Security</th>
+                <th class="pb-1 pl-3 text-right font-normal">Date</th>
+                <th class="hidden pb-1 pl-3 text-right font-normal sm:table-cell">In</th>
+                <th class="pb-1 pl-3 text-right font-normal">Value now</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={holding <- @maturing}>
+                <td class="py-1.5">
+                  {holding.ticker} <span class="text-muted">{holding.name}</span>
+                </td>
+                <td class="pl-3 text-right whitespace-nowrap">{short_date(holding.maturity_date)}</td>
+                <td class="hidden pl-3 text-right whitespace-nowrap text-muted sm:table-cell">
+                  {time_until(holding.maturity_date, @today)}
+                </td>
+                <td class="pl-3 text-right">{money(holding.amount)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </.section>
+
         <.section title="Holdings in all accounts">
           <table id="holdings" class="w-full table-fixed">
             <thead>
@@ -218,6 +246,16 @@ defmodule SenseWeb.InvestmentsLive do
       <td class="w-28 pl-3 text-right sm:w-32">{money(@holding.value)}</td>
     </tr>
     """
+  end
+
+  defp time_until(date, today) do
+    case Date.diff(date, today) do
+      days when days <= 0 -> "now"
+      1 -> "1 day"
+      days when days < 100 -> "#{days} days"
+      days when days < 730 -> "#{round(days / 30.4)} months"
+      days -> "#{round(days / 365.25)} years"
+    end
   end
 
   defp point(date, value), do: %{label: short_date(date), value: value, text: money(value)}

@@ -78,39 +78,75 @@ defmodule Sense.BankInvestments do
   end
 
   defp security(investments, id) do
-    case investments.securities[id] do
-      %{"ticker_symbol" => ticker} = security when ticker not in [nil, ""] ->
+    security = investments.securities[id]
+
+    cond do
+      security == nil ->
+        nil
+
+      # Fidelity cuts tickers of certificates of deposit off, so two of them can have
+      # the same one. Only the name has the whole rate and date.
+      maturity_date_in(security["name"]) ->
+        named_after_itself(security)
+
+      security["ticker_symbol"] not in [nil, ""] ->
         security
 
-      _ ->
-        Enum.find_value(investments.securities, fn {_, security} ->
-          if id != nil and security["proxy_security_id"] == id and
-               security["ticker_symbol"] not in [nil, ""],
-             do: security
-        end) || named_security(investments.securities[id])
+      true ->
+        Enum.find_value(investments.securities, fn {_, other} ->
+          if other["proxy_security_id"] == id and other["ticker_symbol"] not in [nil, ""],
+            do: other
+        end) || if(security["name"] not in [nil, ""], do: named_after_itself(security))
     end
   end
 
-  # Bonds and certificates of deposit often have no ticker, so their name takes its place.
-  defp named_security(%{"name" => name} = security) when name not in [nil, ""],
-    do: Map.put(security, "ticker_symbol", name)
+  defp named_after_itself(security),
+    do: Map.merge(security, %{"ticker_symbol" => security["name"], "name" => nil})
 
-  defp named_security(_security), do: nil
+  # From a name such as "CITIBANK N A CD 4.50000 06/18/2031".
+  defp maturity_date_in(name) do
+    with [_, month, day, year] <-
+           Regex.run(~r/\b(?:CD|BOND|NOTE)\b.*\b(\d{2})\/(\d{2})\/(\d{4})\b/i, name || ""),
+         {:ok, date} <- Date.from_iso8601("#{year}-#{month}-#{day}") do
+      date
+    else
+      _ -> nil
+    end
+  end
+
+  defp maturity_date(security) do
+    case security["fixed_income"] do
+      %{"maturity_date" => date} when is_binary(date) -> Date.from_iso8601!(date)
+      _ -> maturity_date_in(security["ticker_symbol"])
+    end
+  end
 
   # Banks don't always name the same exchange for a security, so only the ticker counts.
   defp find_or_create_security(security) do
     ticker = security["ticker_symbol"] |> String.trim() |> String.upcase()
+    maturity_date = maturity_date(security)
 
-    case Repo.rows!("select id from securities where upper(ticker) = $1", [ticker]) do
+    case Repo.rows!("select id, maturity_date from securities where upper(ticker) = $1", [ticker]) do
+      [%{id: id, maturity_date: ^maturity_date}] ->
+        id
+
       [%{id: id}] ->
+        Repo.query!(
+          "update securities set maturity_date = $2, updated_at = now() where id = $1",
+          [
+            id,
+            maturity_date
+          ]
+        )
+
         id
 
       [] ->
         [%{id: id}] =
-          Repo.rows!("insert into securities (ticker, name) values ($1, $2) returning id", [
-            ticker,
-            security["name"]
-          ])
+          Repo.rows!(
+            "insert into securities (ticker, name, maturity_date) values ($1, $2, $3) returning id",
+            [ticker, security["name"], maturity_date]
+          )
 
         id
     end
