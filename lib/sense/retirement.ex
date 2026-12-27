@@ -62,11 +62,17 @@ defmodule Sense.Retirement do
     )
   end
 
+  @doc "The accounts the plan draws on, added up."
+  def total_savings(accounts) do
+    chosen = Enum.filter(accounts, & &1.chosen)
+    total_balance(if(chosen == [], do: accounts, else: chosen))
+  end
+
   @doc """
-  What the plan starts from: savings today, and income and spending over the last
-  twelve whole months.
+  What the plan starts from: savings on that day, and income and spending over the twelve
+  whole months before it.
   """
-  def starting_point(plan, accounts, today) do
+  def starting_point(plan, savings, today) do
     this_month = Date.beginning_of_month(today)
 
     %{income: income, spending: spending} =
@@ -77,10 +83,9 @@ defmodule Sense.Retirement do
       )
 
     spending = Decimal.to_float(spending)
-    chosen = Enum.filter(accounts, & &1.chosen)
 
     %{
-      assets: total_balance(if(chosen == [], do: accounts, else: chosen)),
+      assets: savings,
       yearly_income: income,
       yearly_spending: spending,
       savings_rate: plan.savings_rate || share_saved(income, spending),
@@ -102,6 +107,78 @@ defmodule Sense.Retirement do
         end_age: plan.end_age,
         streams: Enum.map(streams, &simulation_stream(&1, plan.inflation_rate, today))
       }
+    end
+  end
+
+  @doc "Savings on earlier days in the accounts the plan draws on, by date."
+  def savings_on(plan_id, dates) do
+    """
+    select day as date, coalesce(sum((
+             select b.balance from balances b
+             where b.account_id = a.id and b.date <= day
+             order by b.date desc
+             limit 1
+           )), 0)::float as savings
+    from unnest($2::date[]) as day
+    join retirement_plans plan on plan.id = $1
+    left join accounts a
+      on a.user_id = plan.user_id
+     and a.type in ('Depository', 'Investment')
+     and (a.disabled_at is null or day < a.disabled_at::date)
+     and (
+       a.id in (select account_id from retirement_plan_accounts where retirement_plan_id = $1)
+       or not exists (
+         select 1
+         from retirement_plan_accounts chosen
+         join accounts chosen_account on chosen_account.id = chosen.account_id
+         where chosen.retirement_plan_id = $1 and chosen_account.disabled_at is null
+       )
+     )
+    group by day
+    """
+    |> Repo.rows!([plan_id, dates])
+    |> Map.new(&{&1.date, &1.savings})
+  end
+
+  @doc """
+  Savings over the last year, next to what this plan would have forecast a year ago. The
+  forecast is nil when there was no plan to make then.
+  """
+  def savings_and_forecast(plan, streams, retirement_year, today) do
+    a_year_ago = Date.shift(today, year: -1)
+    dates = Enum.map(0..11, &Date.shift(a_year_ago, month: &1)) ++ [today]
+    savings = savings_on(plan.id, dates)
+    start = starting_point(plan, savings[a_year_ago], a_year_ago)
+    simulation_plan = simulation_plan(plan, streams, start, a_year_ago)
+
+    forecast =
+      if simulation_plan do
+        years = RetirementSimulation.years(simulation_plan, retirement_year)
+        Enum.map(dates, &RetirementSimulation.value_on(simulation_plan, years, &1))
+      end
+
+    %{savings: Enum.map(dates, &%{date: &1, value: savings[&1]}), forecast: forecast}
+  end
+
+  @doc """
+  The earliest year in which retiring would have made the money last, worked out at the
+  end of each of the last quarters with today's settings and what was saved then.
+  """
+  def earliest_retirement_year_by_quarter(plan, streams, first_date, today) do
+    this_quarter = %{today | month: Date.quarter_of_year(today) * 3 - 2, day: 1}
+
+    dates =
+      for quarters_ago <- 7..0//-1,
+          date = this_quarter |> Date.shift(month: -3 * quarters_ago) |> Date.add(-1),
+          not Date.after?(Date.shift(first_date, year: 1), date),
+          do: date
+
+    savings = savings_on(plan.id, dates)
+
+    for date <- dates,
+        start = starting_point(plan, savings[date], date),
+        simulation_plan = simulation_plan(plan, streams, start, date) do
+      %{date: date, year: RetirementSimulation.earliest_retirement_year(simulation_plan)}
     end
   end
 

@@ -79,6 +79,8 @@ defmodule SenseWeb.Router do
       live "/accounts/:id", AccountLive
       live "/transactions", TransactionsLive
       live "/budgets", BudgetsLive
+      live "/income", IncomeLive
+      live "/investments", InvestmentsLive
       live "/categories/:id", CategoryLive
       live "/retirement", RetirementLive
       live "/rules", RulesLive

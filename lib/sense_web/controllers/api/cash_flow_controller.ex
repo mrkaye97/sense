@@ -102,19 +102,12 @@ defmodule SenseWeb.Api.CashFlowController do
     }
   end
 
-  # The Swift app refuses totals that go down, which a refund causes. Taking the refund
-  # off the days before it as well keeps the last day's total the same as on the website.
+  # The Swift app refuses totals that go down.
   defp never_decreasing_daily_spending(user_id, from, to) do
-    {days, _} =
-      user_id
-      |> Spending.cumulative_daily_spending(from, to)
-      |> Enum.reverse()
-      |> Enum.map_reduce(nil, fn day, next_total ->
-        amount = if next_total, do: Decimal.min(day.total, next_total), else: day.total
-        {%{date: day.date, amount: amount}, amount}
-      end)
+    days =
+      user_id |> Spending.cumulative_daily_spending(from, to) |> Spending.without_decreases()
 
-    Enum.reverse(days)
+    Enum.map(days, &%{date: &1.date, amount: &1.total})
   end
 
   # Income categories lead to a center node, which leads to spending categories.

@@ -58,7 +58,7 @@ defmodule SenseWeb.Api.AccountsController do
     {holdings, pagination} =
       for(
         account <- accounts,
-        holding <- Accounts.current_holdings(account.id),
+        holding <- Accounts.current_holdings([account.id]),
         do: holding(account, holding)
       )
       |> Enum.sort_by(& &1.date, Date)

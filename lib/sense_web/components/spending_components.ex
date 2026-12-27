@@ -64,9 +64,39 @@ defmodule SenseWeb.SpendingComponents do
   end
 
   attr :range, DateRange, required: true
-  attr :spending, :list, required: true, doc: "from `Sense.Spending.cumulative_daily_spending/4`"
+  attr :compares_with_last_year, :boolean, required: true
+  attr :path_for, :any, required: true, doc: "a function from whether to compare with last year"
+
+  def compare_with_links(assigns) do
+    ~H"""
+    <nav aria-label="Compare with" class="flex gap-4">
+      <span class="py-1 text-muted">Compare with</span>
+      <.link
+        :for={{label, last_year} <- [{previous_choice(@range.kind), false}, {"A year earlier", true}]}
+        patch={@path_for.(last_year)}
+        aria-current={last_year == @compares_with_last_year && "true"}
+        class="py-1 text-muted hover:text-text aria-[current=true]:text-text"
+      >{label}</.link>
+    </nav>
+    """
+  end
+
+  defp previous_choice("custom"), do: "The days before"
+  defp previous_choice(kind), do: "The #{kind} before"
+
+  @doc "Adds what `compare_with_links/1` chose to the range params."
+  def compare_params(range_params, true), do: Map.put(range_params, :compare, "last_year")
+  def compare_params(range_params, false), do: range_params
+
+  attr :range, DateRange, required: true
+
+  attr :spending, :list,
+    required: true,
+    doc: "from `Sense.Spending.cumulative_daily_spending/4` or `cumulative_daily_income/3`"
+
   attr :previous_spending, :list, required: true
   attr :budgeted, Decimal, default: nil
+  attr :label, :string, default: "Total spent"
 
   def spending_comparison_chart(assigns) do
     ~H"""
@@ -85,14 +115,14 @@ defmodule SenseWeb.SpendingComponents do
     </ul>
     <.line_chart
       id="spending-chart"
-      label={"Total spent by day in #{DateRange.label(@range)}, compared with #{DateRange.previous_label(@range)}"}
+      label={"#{@label} by day in #{DateRange.label(@range)}, compared with #{DateRange.previous_label(@range)}"}
       class="h-60"
       includes_zero
       limit={@budgeted}
       x_labels={day_labels(@range)}
       lines={[
-        %{points: Enum.map(@spending, &spending_point/1), class: "text-accent"},
-        %{points: Enum.map(@previous_spending, &spending_point/1), class: "text-faint"}
+        %{points: spending_points(@spending), class: "text-accent"},
+        %{points: spending_points(@previous_spending), class: "text-faint"}
       ]}
     />
     """
@@ -111,8 +141,10 @@ defmodule SenseWeb.SpendingComponents do
     |> Enum.map(&{Date.diff(&1, from), Calendar.strftime(&1, "%b")})
   end
 
-  defp spending_point(%{date: date, total: total}),
-    do: %{label: short_date(date), value: total, text: money(total)}
+  defp spending_points(days) do
+    for %{date: date, total: total} <- Sense.Spending.without_decreases(days),
+        do: %{label: short_date(date), value: total, text: money(total)}
+  end
 
   attr :transaction, :map, required: true
 
@@ -142,4 +174,140 @@ defmodule SenseWeb.SpendingComponents do
     </div>
     """
   end
+
+  attr :range, DateRange, required: true
+  attr :total, Decimal, required: true
+  attr :previous_total, Decimal, required: true
+  attr :more_is_better, :boolean, default: false
+
+  def comparison_figures(assigns) do
+    difference = Decimal.sub(assigns.total, assigns.previous_total)
+
+    assigns =
+      assign(assigns,
+        difference: Decimal.abs(difference),
+        is_less: Decimal.negative?(difference),
+        is_better:
+          Decimal.compare(difference, 0) == if(assigns.more_is_better, do: :gt, else: :lt)
+      )
+
+    ~H"""
+    <dl id="comparison" class="mb-5 grid gap-x-6 gap-y-4 *:min-h-18 sm:grid-cols-3">
+      <.figure label={DateRange.label(@range)} value={money(@total)}>
+        <span :if={@range.in_progress}>so far</span>
+      </.figure>
+      <.figure
+        label={DateRange.previous_label(@range)}
+        value={money(@previous_total)}
+      >
+        <span :if={@range.in_progress}>by {DateRange.previous_until_label(@range)}</span>
+      </.figure>
+      <.figure
+        label="Difference"
+        value={"#{money(@difference)} #{if @is_less, do: "less", else: "more"}"}
+        class={@is_better && "text-positive"}
+      >
+        <span :if={Decimal.positive?(@previous_total)}>
+          {percent(@difference, @previous_total)}
+        </span>
+      </.figure>
+    </dl>
+    """
+  end
+
+  attr :months, :list, required: true
+
+  attr :totals_by_month, :map,
+    required: true,
+    doc: "by first day, for these months and a year earlier"
+
+  attr :path_for_month, :any, required: true, doc: "a function from a first day to a path"
+
+  def months_of_two_years(assigns) do
+    zero = Decimal.new(0)
+
+    rows =
+      for month <- assigns.months do
+        %{
+          month: month,
+          total: Map.get(assigns.totals_by_month, month, zero),
+          previous: Map.get(assigns.totals_by_month, Date.shift(month, year: -1), zero)
+        }
+      end
+
+    largest = rows |> Enum.flat_map(&[&1.total, &1.previous]) |> Enum.reduce(zero, &Decimal.max/2)
+    assigns = assign(assigns, rows: rows, largest: largest, year: hd(assigns.months).year)
+
+    ~H"""
+    <.section title="Month by month">
+      <:actions>
+        <ul class="flex gap-4 text-xs text-muted" aria-hidden="true">
+          <li class="flex items-center gap-1.5">
+            <span class="size-2.5 rounded-xs bg-expenses"></span>{@year - 1}
+          </li>
+          <li class="flex items-center gap-1.5">
+            <span class="size-2.5 rounded-xs bg-income"></span>{@year}
+          </li>
+        </ul>
+      </:actions>
+      <ul id="months" class="grid grid-cols-12 gap-1 text-center text-xs">
+        <li :for={row <- @rows}>
+          <div class="group relative flex h-28 gap-0.5 border-b border-line">
+            <div
+              class={[
+                "pointer-events-none absolute bottom-full z-10 mb-1 hidden rounded-md border border-edge bg-raised px-3 py-2 text-left whitespace-nowrap group-hover:block group-has-focus-visible:block",
+                tooltip_position(row.month.month)
+              ]}
+              aria-hidden="true"
+            >
+              <p class="mb-1 text-muted">{Calendar.strftime(row.month, "%B")}</p>
+              <div class="grid grid-cols-[auto_auto_auto] items-center gap-x-2 gap-y-0.5">
+                <span class="size-2.5 rounded-xs bg-expenses"></span>
+                <span>{@year - 1}</span>
+                <span class="pl-2 text-right">{money(row.previous)}</span>
+                <span class="size-2.5 rounded-xs bg-income"></span>
+                <span>{@year}</span>
+                <span class="pl-2 text-right">{money(row.total)}</span>
+              </div>
+            </div>
+            <.link
+              :for={
+                {month, amount, bar_class} <- [
+                  {Date.shift(row.month, year: -1), row.previous, "ml-auto bg-expenses"},
+                  {row.month, row.total, "bg-income"}
+                ]
+              }
+              navigate={@path_for_month.(month)}
+              aria-label={"#{month(month)}: #{money(amount)}"}
+              class="flex flex-1 items-end hover:bg-raised"
+            >
+              <span
+                class={["w-full max-w-5 rounded-t", bar_class]}
+                style={"height: #{amount |> Decimal.max(0) |> percent_of(@largest)}%"}
+              ></span>
+            </.link>
+          </div>
+          <p class="mt-1 leading-5">{Calendar.strftime(row.month, "%b")}</p>
+          <div class="hidden sm:block" aria-hidden="true">
+            <.link
+              navigate={@path_for_month.(row.month)}
+              tabindex="-1"
+              class="block hover:underline"
+            >{money(row.total, decimals: 0)}</.link>
+            <.link
+              navigate={@path_for_month.(Date.shift(row.month, year: -1))}
+              tabindex="-1"
+              class="block text-muted hover:underline"
+            >{money(row.previous, decimals: 0)}</.link>
+          </div>
+        </li>
+      </ul>
+    </.section>
+    """
+  end
+
+  # The first and last months' tooltips would reach past the edge of a phone if centred.
+  defp tooltip_position(month) when month <= 3, do: "left-0"
+  defp tooltip_position(month) when month >= 10, do: "right-0"
+  defp tooltip_position(_month), do: "left-1/2 -translate-x-1/2"
 end

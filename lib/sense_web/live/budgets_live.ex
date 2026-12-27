@@ -42,6 +42,32 @@ defmodule SenseWeb.BudgetsLive do
      save_amount(socket, amount, &Budgets.set_amount(socket.assigns.budget.id, category_id, &1))}
   end
 
+  def handle_event("add_yearly", %{"category_id" => category_id}, socket) do
+    %{user_id: user_id, month: month, budget: budget} = socket.assigns
+    category = Enum.find(budget.categories, &(&1.id == category_id))
+
+    Budgets.set_yearly_amount(
+      user_id,
+      category_id,
+      month.year,
+      Decimal.mult(category.budgeted, 12)
+    )
+
+    {:noreply, load(socket)}
+  end
+
+  def handle_event("set_yearly_amount", %{"category_id" => id, "amount" => amount}, socket) do
+    %{user_id: user_id, month: month} = socket.assigns
+
+    {:noreply,
+     save_amount(socket, amount, &Budgets.set_yearly_amount(user_id, id, month.year, &1))}
+  end
+
+  def handle_event("delete_yearly", %{"id" => category_id}, socket) do
+    Budgets.delete_yearly_amount(socket.assigns.user_id, category_id, socket.assigns.month.year)
+    {:noreply, load(socket)}
+  end
+
   def handle_event("set_expected_income", %{"amount" => amount}, socket) do
     {:noreply,
      save_amount(socket, amount, &Budgets.set_expected_income(socket.assigns.budget.id, &1))}
@@ -79,12 +105,20 @@ defmodule SenseWeb.BudgetsLive do
   defp load(socket) do
     %{user_id: user_id, month: month} = socket.assigns
     budget = Budgets.get(user_id, month)
+    month_end = Date.end_of_month(month)
 
     [%{income: income}] =
-      Spending.monthly_income_and_expenses(user_id, month, Date.end_of_month(month))
+      Spending.monthly_income_and_expenses(user_id, month, month_end)
 
     socket
-    |> assign(budget: budget, income: income, categories: Categories.list(user_id))
+    |> assign(
+      budget: budget,
+      income: income,
+      categories: Categories.list(user_id),
+      yearly: Budgets.list_yearly(user_id, month_end),
+      last_day_counted: Enum.min([month_end, socket.assigns.today], Date),
+      monthly_categories: if(budget, do: Enum.reject(budget.categories, & &1.is_yearly), else: [])
+    )
     |> assign(if(budget, do: Budgets.totals(budget), else: %{}))
   end
 
@@ -167,7 +201,7 @@ defmodule SenseWeb.BudgetsLive do
           </thead>
           <tbody>
             <.category_row
-              :for={category <- Enum.filter(@budget.categories, &Budgets.used?/1)}
+              :for={category <- Enum.filter(@monthly_categories, &Budgets.used?/1)}
               category={category}
               month={@month}
             />
@@ -188,18 +222,25 @@ defmodule SenseWeb.BudgetsLive do
           </tbody>
         </table>
 
-        <details :if={not Enum.all?(@budget.categories, &Budgets.used?/1)} class="mt-4">
+        <details :if={not Enum.all?(@monthly_categories, &Budgets.used?/1)} class="mt-4">
           <summary class="button-link">Categories without a budget</summary>
           <table class="mt-1 w-full">
             <tbody>
               <.category_row
-                :for={category <- Enum.reject(@budget.categories, &Budgets.used?/1)}
+                :for={category <- Enum.reject(@monthly_categories, &Budgets.used?/1)}
                 category={category}
                 month={@month}
               />
             </tbody>
           </table>
         </details>
+
+        <.yearly_budgets
+          year={@month.year}
+          yearly={@yearly}
+          last_day_counted={@last_day_counted}
+          monthly_categories={@monthly_categories}
+        />
       </div>
       <.live_component
         :if={@editing_category_id}
@@ -210,6 +251,94 @@ defmodule SenseWeb.BudgetsLive do
         categories={@categories}
       />
     </Layouts.app>
+    """
+  end
+
+  attr :year, :integer, required: true
+  attr :yearly, :list, required: true
+  attr :last_day_counted, Date, required: true
+  attr :monthly_categories, :list, required: true
+
+  defp yearly_budgets(assigns) do
+    ~H"""
+    <.section title={"Budgets for all of #{@year}"} class="mt-9">
+      <:actions>
+        <form id="add-yearly" phx-change="add_yearly">
+          <select name="category_id" aria-label="Add a yearly budget" class="field">
+            <option value="">Add a category</option>
+            <option
+              :for={category <- Enum.sort_by(@monthly_categories, & &1.name)}
+              :if={category.name != "Income"}
+              value={category.id}
+            >
+              {category.name}
+            </option>
+          </select>
+        </form>
+      </:actions>
+      <p class="mb-2 max-w-prose text-muted">
+        For uneven spending, such as travel. These categories only count against a month's budget once the year's amount is used up.
+      </p>
+      <table :if={@yearly != []} id="yearly-budgets" class="w-full">
+        <thead>
+          <tr class="text-muted">
+            <th class="pb-1 text-left font-normal">Category</th>
+            <th class="hidden pb-1 text-left font-normal sm:table-cell">
+              Used, with {percent_of_year(@last_day_counted)}% of the year passed
+            </th>
+            <th class="pb-1 text-right font-normal">Budget</th>
+            <th class="pb-1 text-right font-normal">Spent</th>
+            <th class="pb-1 text-right font-normal">Left</th>
+            <th><span class="sr-only">Remove</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={category <- @yearly}>
+            <td class="py-1.5 pr-1 sm:pr-3">
+              <.link
+                navigate={~p"/categories/#{category.id}?#{%{by: "year", from: "#{@year}-01-01"}}"}
+                class="hover:underline"
+              >
+                <.category name={category.name} color={category.color} />
+              </.link>
+            </td>
+            <td class="hidden w-1/4 pr-6 sm:table-cell">
+              <.budget_bar category={category} mark={percent_of_year(@last_day_counted)} />
+            </td>
+            <td class="py-0.5 text-right">
+              <form
+                id={"yearly-budget-#{category.id}"}
+                phx-change="set_yearly_amount"
+                phx-submit="set_yearly_amount"
+              >
+                <input type="hidden" name="category_id" value={category.id} />
+                <.amount_input
+                  id={"yearly-amount-#{category.id}"}
+                  label={"Budget for #{category.name} in #{@year}"}
+                  amount={category.available}
+                />
+              </form>
+            </td>
+            <td class="pl-2 text-right sm:pl-3">{money(category.spent)}</td>
+            <td class={[
+              "pl-2 text-right sm:pl-3",
+              Decimal.negative?(category.left) && "text-negative"
+            ]}>
+              {money(category.left)}
+            </td>
+            <td class="pl-2 text-right sm:pl-6">
+              <button
+                type="button"
+                phx-click="delete_yearly"
+                phx-value-id={category.id}
+                aria-label={"Budget #{category.name} by month"}
+                class="button-link"
+              >Remove</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </.section>
     """
   end
 

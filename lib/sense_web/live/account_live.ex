@@ -48,7 +48,7 @@ defmodule SenseWeb.AccountLive do
           account: account,
           history:
             BalanceHistory.account_balance(id, Period.first_date(period, user_id, today), today),
-          holdings: Accounts.current_holdings(id),
+          holdings: Accounts.current_holdings([id]),
           entries: Enum.take(entries, @page_size),
           has_next_page: length(entries) > @page_size
         )

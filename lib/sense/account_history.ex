@@ -399,6 +399,9 @@ defmodule Sense.AccountHistory do
   # A charge spread over several months still left the account on one day, so the
   # original charge counts and its monthly parts don't. For other splits it's the
   # other way around.
+  #
+  # Banks don't report a certificate of deposit anymore once it matured, so nothing shows
+  # that the account held it before. Leaving out its payout counts it as cash until then.
   defp load_cash_changes(account, first_date, today) do
     """
     with moved as (
@@ -406,6 +409,7 @@ defmodule Sense.AccountHistory do
       from transactions t
       where t.account_id = $1
         and not t.pending
+        and t.name not ilike '%redemption payout%'
         and (not exists (select 1 from transactions part where part.split_from_id = t.id)
              or #{spread_over_dates_sql("t")})
         and not exists (

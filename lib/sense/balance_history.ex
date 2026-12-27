@@ -66,5 +66,6 @@ defmodule Sense.BalanceHistory do
     date
   end
 
-  defp days_between_points(from, to), do: div(Date.diff(to, from), @maximum_points) + 1
+  @doc "How far apart to place points, so that a chart doesn't get too many."
+  def days_between_points(from, to), do: div(Date.diff(to, from), @maximum_points) + 1
 end

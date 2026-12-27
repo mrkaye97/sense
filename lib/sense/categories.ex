@@ -233,12 +233,24 @@ defmodule Sense.Categories do
       )
 
       Repo.query!(
+        """
+        insert into yearly_budgets (category_id, user_id, year, amount)
+        select $2, user_id, year, amount
+        from yearly_budgets where category_id = $1
+        on conflict (category_id, year) do update
+        set amount = yearly_budgets.amount + excluded.amount
+        """,
+        [id, replacement_id]
+      )
+
+      Repo.query!(
         "update rules set set_category_id = $2, updated_at = now() where set_category_id = $1",
         [id, replacement_id]
       )
     end
 
     Repo.query!("delete from budget_categories where category_id = $1", [id])
+    Repo.query!("delete from yearly_budgets where category_id = $1", [id])
 
     Repo.query!(
       "update transactions set category_id = $2, updated_at = now() where category_id = $1",

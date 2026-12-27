@@ -53,6 +53,18 @@ defmodule Sense.RetirementSimulationTest do
     assert RetirementSimulation.earliest_retirement_year(@plan) == 2029
   end
 
+  test "savings between two year ends, and spending less until and after retirement" do
+    years = RetirementSimulation.years(@plan, 2029)
+    assert RetirementSimulation.value_on(@plan, years, @plan.as_of) == 100
+    assert_in_delta RetirementSimulation.value_on(@plan, years, ~D[2026-10-01]), 125, 0.5
+    assert_in_delta RetirementSimulation.value_on(@plan, years, ~D[2027-07-02]), 200, 0.5
+
+    # 100 + 80, then 160 a year, and living costs of 60.
+    changed = RetirementSimulation.spend_less(@plan, 60.0)
+    assert years(changed, 2027) |> Enum.take(2) == [{2026, 180, false}, {2027, 120, false}]
+    assert RetirementSimulation.earliest_retirement_year(changed) == 2028
+  end
+
   test "returns and prices compound from today, and don't change what's worth the same" do
     plan = %{@plan | annual_return: 0.05, inflation: 0.05, yearly_savings: 0.0, streams: []}
 

@@ -96,6 +96,52 @@ defmodule SenseWeb.AppTest do
     assert has_element?(page, "#comparison", "$35.00 less")
   end
 
+  test "income leaves out refunds and is listed by source", %{conn: conn, checking: checking} do
+    insert_transaction(checking, "Interest 0042", -7, "standard", nil)
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+
+    {:ok, page, _html} = live(conn, ~p"/income?by=month")
+    assert has_element?(page, "#comparison", "$507.00")
+    assert has_element?(page, "#income-sources tr", ~r/Paycheck\s+\$500\.00/)
+    assert has_element?(page, "#income-sources tr", ~r/Dividends and interest\s+\$7\.00/)
+    refute has_element?(page, "#income-sources", "Corner Shop")
+  end
+
+  test "growth of investments leaves out money added, but not dividends", %{conn: conn} do
+    brokerage = insert_account("Brokerage", "Investment", 1000)
+
+    Repo.query!(
+      "insert into balances (account_id, date, balance) values ($1, current_date - 60, 800)",
+      [brokerage]
+    )
+
+    insert_transaction(brokerage, "Direct deposit", -150, "standard", nil)
+    insert_transaction(brokerage, "Dividend received", -20, "standard", nil)
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+
+    {:ok, page, _html} = live(conn, ~p"/investments?period=1m")
+    assert has_element?(page, "#growth", ~r/Growth\s+\+\$50\.00/)
+    assert has_element?(page, "#growth", ~r/Money added\s+\+\$150\.00/)
+  end
+
+  test "a yearly budget only counts against a month once it's used up", %{
+    conn: conn,
+    groceries: groceries
+  } do
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/budgets")
+    page |> element("button", "Copy the previous budget") |> render_click()
+    assert has_element?(page, "dl", "−$50.00")
+
+    page |> form("#add-yearly", %{category_id: groceries}) |> render_change()
+    page |> form("#yearly-budget-#{groceries}", %{amount: "60"}) |> render_change()
+    assert has_element?(page, "#yearly-budgets", "$10.00")
+    refute has_element?(page, "dl", "−$")
+
+    page |> form("#yearly-budget-#{groceries}", %{amount: "40"}) |> render_change()
+    assert has_element?(page, "dl", "−$10.00")
+  end
+
   test "the retirement page forecasts savings from the last year's income and spending", %{
     conn: conn
   } do

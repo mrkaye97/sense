@@ -36,6 +36,32 @@ defmodule Sense.RetirementSimulation do
     |> elem(0)
   end
 
+  @doc "The savings on a date, on a straight line between the ends of the years around it."
+  def value_on(plan, years, date) do
+    start =
+      Enum.find_value(years, plan.assets, &(&1.year == date.year - 1 && &1.value))
+
+    first_day = Enum.max([plan.as_of, Date.new!(date.year, 1, 1)], Date)
+    days = Date.diff(Date.new!(date.year + 1, 1, 1), first_day)
+    end_of_year = Enum.find(years, &(&1.year == date.year)).value
+    start + (end_of_year - start) * Date.diff(date, first_day) / days
+  end
+
+  @doc """
+  The plan when spending this much less every year. Living costs in retirement fall by
+  the same amount. A negative amount means spending more.
+  """
+  def spend_less(plan, yearly_amount) do
+    streams =
+      for stream <- plan.streams do
+        if stream.living_costs,
+          do: %{stream | amount: max(stream.amount - yearly_amount, 0.0)},
+          else: stream
+      end
+
+    %{plan | yearly_savings: plan.yearly_savings + yearly_amount, streams: streams}
+  end
+
   @doc "The first year in which retiring makes the money last, or nil."
   def earliest_retirement_year(plan) do
     Enum.find(possible_retirement_years(plan), fn year ->

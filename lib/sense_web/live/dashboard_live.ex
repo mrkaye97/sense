@@ -113,6 +113,8 @@ defmodule SenseWeb.DashboardLive do
         totals_by_top_level_category(user_id, range.previous_from, range.previous_until),
       pending: Spending.pending_spending(user_id, range.from, range.until),
       budget: if(range.kind == "month", do: Budgets.get(user_id, range.from)),
+      yearly_budgets:
+        if(range.kind in ~w(month year), do: Budgets.list_yearly(user_id, range.until), else: []),
       months:
         Spending.monthly_income_and_expenses(user_id, first_month_shown(range), range.until),
       categories: categories,
@@ -170,6 +172,7 @@ defmodule SenseWeb.DashboardLive do
             net_cash={Accounts.net_cash(@accounts)}
           />
           <.budget :if={@range.kind == "month"} budget={@budget} range={@range} />
+          <.yearly_budgets :if={@yearly_budgets != []} categories={@yearly_budgets} range={@range} />
           <.spending_by_category
             :if={@range.kind != "month"}
             range={@range}
@@ -252,7 +255,7 @@ defmodule SenseWeb.DashboardLive do
             do: "by #{DateRange.previous_until_label(@range)}",
             else: "in #{DateRange.previous_label(@range)}"}
         </.figure>
-        <.figure label="Income" value={money(@income)}>
+        <.figure label="Income" value={income_link(assigns)}>
           <span :if={@budget && @budget.expected_income}>of {money(@budget.expected_income)} expected</span>
         </.figure>
         <.figure
@@ -288,6 +291,14 @@ defmodule SenseWeb.DashboardLive do
         budgeted={@budgeted}
       />
     </section>
+    """
+  end
+
+  defp income_link(assigns) do
+    ~H"""
+    <.link navigate={~p"/income?#{DateRange.to_params(@range)}"} class="hover:underline">{money(
+      @income
+    )}</.link>
     """
   end
 
@@ -390,7 +401,9 @@ defmodule SenseWeb.DashboardLive do
     assigns =
       assign(assigns,
         categories:
-          assigns.budget.categories |> Enum.filter(&Budgets.used?/1) |> Enum.sort_by(&urgency/1)
+          assigns.budget.categories
+          |> Enum.filter(&(not &1.is_yearly and Budgets.used?(&1)))
+          |> Enum.sort_by(&urgency/1)
       )
 
     ~H"""
@@ -402,37 +415,13 @@ defmodule SenseWeb.DashboardLive do
         >Edit budget</.link>
       </:actions>
       <table class="w-full sm:table-fixed">
-        <thead>
-          <tr class="text-muted">
-            <th class="pb-1 text-left font-normal">Category</th>
-            <th class="pb-1 text-left font-normal sm:w-1/4">Used</th>
-            <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
-            <th class="pb-1 text-right font-normal sm:w-28">Left</th>
-            <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Budget</th>
-          </tr>
-        </thead>
+        <.budget_columns />
         <tbody>
-          <tr :for={category <- @categories}>
-            <td class="py-1.5 pr-4">
-              <.link
-                navigate={~p"/categories/#{category.id}?#{DateRange.to_params(@range)}"}
-                class="flex items-center gap-2.5 hover:underline"
-              >
-                <.category_icon name={category.name} color={category.color} />{category.name}
-              </.link>
-            </td>
-            <td class="w-1/4 pr-3 sm:pr-6"><.budget_bar category={category} /></td>
-            <td class="text-right">{money(category.spent)}</td>
-            <td class={[
-              "pl-3 text-right",
-              Decimal.negative?(category.left) && "text-negative"
-            ]}>
-              {money(category.left)}
-            </td>
-            <td class="hidden pl-3 text-right text-muted sm:table-cell">
-              {money(category.available)}
-            </td>
-          </tr>
+          <.budget_row
+            :for={category <- @categories}
+            category={category}
+            range_params={DateRange.to_params(@range)}
+          />
           <tr :if={Decimal.positive?(@budget.uncategorized_spent)}>
             <td class="py-1.5 pr-4" colspan="2">
               <.link
@@ -449,6 +438,74 @@ defmodule SenseWeb.DashboardLive do
         </tbody>
       </table>
     </.section>
+    """
+  end
+
+  attr :categories, :list, required: true
+  attr :range, DateRange, required: true
+
+  defp yearly_budgets(assigns) do
+    ~H"""
+    <.section title={"Budgets for all of #{@range.until.year}"}>
+      <:actions>
+        <span class="text-muted">{percent_of_year(@range.until)}% of the year has passed</span>
+      </:actions>
+      <table class="w-full sm:table-fixed">
+        <.budget_columns />
+        <tbody>
+          <.budget_row
+            :for={category <- @categories}
+            category={category}
+            range_params={%{by: "year", from: "#{@range.until.year}-01-01"}}
+            mark={percent_of_year(@range.until)}
+          />
+        </tbody>
+      </table>
+    </.section>
+    """
+  end
+
+  attr :category, :map, required: true
+  attr :range_params, :map, required: true
+  attr :mark, :any, default: nil
+
+  defp budget_row(assigns) do
+    ~H"""
+    <tr>
+      <td class="py-1.5 pr-4">
+        <.link
+          navigate={~p"/categories/#{@category.id}?#{@range_params}"}
+          class="flex items-center gap-2.5 hover:underline"
+        >
+          <.category_icon name={@category.name} color={@category.color} />{@category.name}
+        </.link>
+      </td>
+      <td class="w-1/4 pr-3 sm:pr-6"><.budget_bar category={@category} mark={@mark} /></td>
+      <td class="text-right">{money(@category.spent)}</td>
+      <td class={[
+        "pl-3 text-right",
+        Decimal.negative?(@category.left) && "text-negative"
+      ]}>
+        {money(@category.left)}
+      </td>
+      <td class="hidden pl-3 text-right text-muted sm:table-cell">
+        {money(@category.available)}
+      </td>
+    </tr>
+    """
+  end
+
+  defp budget_columns(assigns) do
+    ~H"""
+    <thead>
+      <tr class="text-muted">
+        <th class="pb-1 text-left font-normal">Category</th>
+        <th class="pb-1 text-left font-normal sm:w-1/4">Used</th>
+        <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
+        <th class="pb-1 text-right font-normal sm:w-28">Left</th>
+        <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Budget</th>
+      </tr>
+    </thead>
     """
   end
 

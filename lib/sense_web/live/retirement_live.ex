@@ -4,7 +4,7 @@ defmodule SenseWeb.RetirementLive do
   import SenseWeb.LineChart
 
   alias Phoenix.LiveView.AsyncResult
-  alias Sense.{Retirement, RetirementSimulation, Today}
+  alias Sense.{BalanceHistory, Retirement, RetirementSimulation, Spending, Today}
 
   @new_stream %{
     id: nil,
@@ -19,7 +19,11 @@ defmodule SenseWeb.RetirementLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(page_title: "Retirement", today: Today.date(socket.assigns.user_id))
+     |> assign(
+       page_title: "Retirement",
+       today: Today.date(socket.assigns.user_id),
+       spend_less: %{"amount" => "500", "direction" => "less"}
+     )
      |> load()}
   end
 
@@ -55,6 +59,10 @@ defmodule SenseWeb.RetirementLive do
     {:noreply, load(socket)}
   end
 
+  def handle_event("change_spending", params, socket) do
+    {:noreply, assign(socket, spend_less: Map.take(params, ["amount", "direction"]))}
+  end
+
   defp show_result(socket, {:ok, _}), do: load(socket)
   defp show_result(socket, {:error, message}), do: assign(socket, error: message)
 
@@ -63,7 +71,7 @@ defmodule SenseWeb.RetirementLive do
     plan = Retirement.get_plan(socket.assigns.user_id)
     streams = Retirement.list_streams(plan.id)
     accounts = Retirement.list_accounts(plan.id)
-    start = Retirement.starting_point(plan, accounts, today)
+    start = Retirement.starting_point(plan, Retirement.total_savings(accounts), today)
     simulation_plan = Retirement.simulation_plan(plan, streams, start, today)
 
     last_spending_year =
@@ -92,6 +100,8 @@ defmodule SenseWeb.RetirementLive do
       error: nil,
       missing: missing(plan, simulation_plan, last_spending_year, retirement_year),
       retirement_year: retirement_year,
+      simulation_plan: simulation_plan,
+      months: last_twelve_months(plan.user_id, today),
       years: []
     )
     |> assign_forecast(simulation_plan, retirement_year)
@@ -111,15 +121,43 @@ defmodule SenseWeb.RetirementLive do
     }
 
     cached_chances = RetirementSimulation.cached_chances(inputs)
+    first_date = BalanceHistory.first_date(plan.user_id) || simulation_plan.as_of
 
     socket
     |> assign(
       years: RetirementSimulation.years(simulation_plan, retirement_year),
+      history:
+        if(not Date.after?(Date.shift(first_date, year: 1), simulation_plan.as_of),
+          do:
+            Retirement.savings_and_forecast(
+              plan,
+              socket.assigns.plan_streams,
+              retirement_year,
+              simulation_plan.as_of
+            )
+        ),
+      earliest_year_by_quarter:
+        Retirement.earliest_retirement_year_by_quarter(
+          plan,
+          socket.assigns.plan_streams,
+          first_date,
+          simulation_plan.as_of
+        ),
       returns_and_savings_rates: RetirementSimulation.returns_and_savings_rates(inputs),
       chances_are_current: cached_chances != nil
     )
     |> assign(if(cached_chances, do: %{chances: AsyncResult.ok(cached_chances)}, else: %{}))
     |> assign_async(:chances, fn -> {:ok, %{chances: RetirementSimulation.chances(inputs)}} end)
+  end
+
+  defp last_twelve_months(user_id, today) do
+    this_month = Date.beginning_of_month(today)
+
+    Spending.monthly_income_and_spending_for_plan(
+      user_id,
+      Date.shift(this_month, month: -12),
+      Date.add(this_month, -1)
+    )
   end
 
   defp missing(plan, simulation_plan, last_spending_year, retirement_year) do
@@ -166,7 +204,7 @@ defmodule SenseWeb.RetirementLive do
   defp dollars(amount) when is_float(amount), do: amount |> Decimal.from_float() |> dollars()
   defp dollars(amount), do: money(amount, decimals: 0)
 
-  defp share(value), do: "#{round(value * 100)}%"
+  defp share(value), do: String.replace("#{round(value * 100)}%", "-", "−")
 
   defp percent_value(nil), do: ""
 
@@ -276,6 +314,21 @@ defmodule SenseWeb.RetirementLive do
         </.section>
       </div>
 
+      <div :if={@years != []} class="mt-9 grid gap-x-12 gap-y-9 lg:grid-cols-2">
+        <.savings_and_forecast :if={@history && @history.forecast} history={@history} />
+        <.savings_rates months={@months} planned={@start.savings_rate} />
+        <.changed_spending
+          spend_less={@spend_less}
+          simulation_plan={@simulation_plan}
+          birth_year={@plan.birth_year}
+        />
+        <.earliest_year_by_quarter
+          :if={@earliest_year_by_quarter != []}
+          quarters={@earliest_year_by_quarter}
+          birth_year={@plan.birth_year}
+        />
+      </div>
+
       <.section title="Spending and income in the plan" class="mt-9">
         <:actions>
           <button type="button" phx-click="new_stream" class="accent-link">Add</button>
@@ -352,6 +405,201 @@ defmodule SenseWeb.RetirementLive do
         </div>
       </details>
     </Layouts.app>
+    """
+  end
+
+  attr :history, :map, required: true, doc: "from `Sense.Retirement.savings_and_forecast/4`"
+
+  defp savings_and_forecast(assigns) do
+    %{savings: savings, forecast: forecast} = assigns.history
+
+    assigns =
+      assign(assigns,
+        savings: savings,
+        forecast: Enum.zip_with(savings, forecast, &%{date: &1.date, value: &2}),
+        ahead_by: List.last(savings).value - List.last(forecast)
+      )
+
+    ~H"""
+    <.section title="The last year, compared with the plan">
+      <p id="ahead-of-plan" class="text-2xl">
+        {dollars(abs(@ahead_by))} {if @ahead_by < 0, do: "behind", else: "ahead"}
+      </p>
+      <p class="text-muted">
+        These settings a year ago would have forecast {dollars(List.last(@forecast).value)} by now. You have {dollars(
+          List.last(@savings).value
+        )}.
+      </p>
+      <.line_chart
+        id="savings-and-forecast-chart"
+        label="Savings over the last year, and what the plan would have forecast"
+        class="h-44"
+        lines={[
+          %{points: Enum.map(@savings, &dated_point(&1, "saved")), class: "text-accent"},
+          %{points: Enum.map(@forecast, &dated_point(&1, "forecast")), class: "text-faint"}
+        ]}
+      />
+    </.section>
+    """
+  end
+
+  defp dated_point(%{date: date, value: value}, kind) do
+    %{
+      label: short_date(date),
+      value: Decimal.from_float(value),
+      text: "#{dollars(value)} #{kind}"
+    }
+  end
+
+  attr :months, :list, required: true
+  attr :planned, :float, required: true
+
+  defp savings_rates(assigns) do
+    income = assigns.months |> Enum.map(&Decimal.to_float(&1.income)) |> Enum.sum()
+    spending = assigns.months |> Enum.map(&Decimal.to_float(&1.spending)) |> Enum.sum()
+
+    assigns =
+      assign(assigns,
+        saved: if(income > 0, do: (income - spending) / income),
+        rates:
+          for %{month: month, income: income, spending: spending} <- assigns.months do
+            rate =
+              if Decimal.positive?(income),
+                do: income |> Decimal.sub(spending) |> Decimal.div(income) |> Decimal.to_float()
+
+            %{month: month, income: income, spending: spending, rate: rate}
+          end
+      )
+
+    ~H"""
+    <.section title="Share of income saved">
+      <p id="share-saved" class="text-2xl">{if @saved, do: share(@saved), else: "–"}</p>
+      <p class="text-muted">
+        over the last 12 months. The plan uses {share(@planned)}, marked with a line.
+      </p>
+      <ul class="mt-4 grid grid-cols-12 gap-1 text-center text-xs">
+        <li
+          :for={row <- @rates}
+          title={"#{month(row.month)}: income #{money(row.income)}, spending #{money(row.spending)}"}
+        >
+          <div class="relative flex h-32 items-end border-b border-line">
+            <div
+              :if={row.rate && row.rate > 0}
+              class="mx-auto w-full max-w-5 rounded-t bg-income"
+              style={"height: #{bar_height(row.rate)}%"}
+            >
+            </div>
+            <div
+              class="absolute -inset-x-0.5 border-t border-dashed border-muted"
+              style={"bottom: #{bar_height(@planned)}%"}
+            >
+            </div>
+          </div>
+          <p class="mt-1 leading-5">{Calendar.strftime(row.month, "%b")}</p>
+          <p class={[
+            "hidden sm:block",
+            if((row.rate || 0) < 0, do: "text-negative", else: "text-muted")
+          ]}>
+            {if row.rate, do: share(max(row.rate, -9.99)), else: "–"}
+          </p>
+        </li>
+      </ul>
+      <p class="mt-2 text-xs text-muted">
+        Like the plan, this leaves out family gifts and anything taken from your pay before it reaches you.
+      </p>
+    </.section>
+    """
+  end
+
+  defp bar_height(rate), do: rate |> max(0.0) |> min(1.0) |> Kernel.*(100) |> Float.round(1)
+
+  attr :spend_less, :map, required: true
+  attr :simulation_plan, :map, required: true
+  attr :birth_year, :integer, required: true
+
+  defp changed_spending(assigns) do
+    %{simulation_plan: plan, spend_less: %{"amount" => text, "direction" => direction}} = assigns
+
+    monthly =
+      case Sense.TransactionEditing.parse_amount(text) do
+        {:ok, amount} -> Decimal.to_float(amount)
+        _ -> 0.0
+      end
+
+    yearly_amount = monthly * if(direction == "more", do: -12, else: 12)
+
+    assigns =
+      assign(assigns,
+        now: RetirementSimulation.earliest_retirement_year(plan),
+        changed:
+          plan
+          |> RetirementSimulation.spend_less(yearly_amount)
+          |> RetirementSimulation.earliest_retirement_year(),
+        has_living_costs: Enum.any?(plan.streams, & &1.living_costs)
+      )
+
+    ~H"""
+    <.section title="If you spent a different amount">
+      <form
+        id="change-spending"
+        phx-change="change_spending"
+        phx-submit="change_spending"
+        class="flex flex-wrap items-center gap-2"
+      >
+        Spending $<input
+          name="amount"
+          value={@spend_less["amount"]}
+          inputmode="decimal"
+          phx-debounce="300"
+          aria-label="Amount a month"
+          class="field w-20 text-right"
+        />
+        <select name="direction" aria-label="Less or more" class="field">
+          <option value="less" selected={@spend_less["direction"] == "less"}>less</option>
+          <option value="more" selected={@spend_less["direction"] == "more"}>more</option>
+        </select>
+        a month
+      </form>
+      <p id="changed-retirement-year" class="mt-3 text-2xl">
+        {if @changed, do: "#{@changed}, at #{@changed - @birth_year}", else: "No year works"}
+      </p>
+      <p class="text-muted">
+        {years_sooner(@now, @changed)}{if @has_living_costs,
+          do: " Living costs in retirement change by the same amount."}
+      </p>
+    </.section>
+    """
+  end
+
+  defp years_sooner(nil, nil), do: "The money runs out either way."
+  defp years_sooner(nil, _changed), do: "Without the change, no year works."
+  defp years_sooner(now, nil), do: "Without the change, it's #{now}."
+  defp years_sooner(same, same), do: "The earliest year the money lasts stays the same."
+
+  defp years_sooner(now, changed) do
+    years = abs(now - changed)
+
+    "#{years} #{if years == 1, do: "year", else: "years"} #{if changed < now, do: "sooner", else: "later"} than #{now}."
+  end
+
+  attr :quarters, :list, required: true
+  attr :birth_year, :integer, required: true
+
+  defp earliest_year_by_quarter(assigns) do
+    ~H"""
+    <.section title="How the earliest year has moved">
+      <p class="mb-1 text-muted">
+        The earliest year the money lasts, with today's settings and what you had saved then.
+      </p>
+      <dl>
+        <div :for={quarter <- Enum.reverse(@quarters)} class="flex justify-between py-1.5">
+          <dt>{short_date(quarter.date)}</dt>
+          <dd class="text-muted">
+            {if quarter.year, do: "#{quarter.year}, at #{quarter.year - @birth_year}", else: "None"}
+          </dd>
+        </div>
+      </dl>
+    </.section>
     """
   end
 

@@ -73,7 +73,13 @@ defmodule SenseWeb.CoreComponents do
     """
   end
 
-  attr :category, :map, required: true, doc: "a category of `Sense.Budgets.get/1`"
+  attr :category, :map,
+    required: true,
+    doc: "a category of `Sense.Budgets.get/2` or `list_yearly/2`"
+
+  attr :mark, :any,
+    default: nil,
+    doc: "a percentage to mark, such as how much of the year has passed"
 
   def budget_bar(assigns) do
     is_over = Decimal.negative?(assigns.category.left)
@@ -85,12 +91,15 @@ defmodule SenseWeb.CoreComponents do
       )
 
     ~H"""
-    <div class="h-1.5 overflow-hidden rounded-full bg-line">
-      <div
-        class={["h-full", if(@is_over, do: "bg-negative", else: "bg-faint")]}
-        style={"width: #{@filled}%"}
-      >
+    <div class="relative">
+      <div class="h-1.5 overflow-hidden rounded-full bg-line">
+        <div
+          class={["h-full", if(@is_over, do: "bg-negative", else: "bg-faint")]}
+          style={"width: #{@filled}%"}
+        >
+        </div>
       </div>
+      <span :if={@mark} class="absolute -inset-y-1 w-0.5 bg-muted" style={"left: #{@mark}%"}></span>
     </div>
     """
   end

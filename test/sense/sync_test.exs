@@ -99,6 +99,44 @@ defmodule Sense.SyncTest do
     assert_received {:cursor, "position 1"}
   end
 
+  test "a certificate of deposit that matures doesn't change what the account was worth", %{
+    today: today
+  } do
+    [account] =
+      Repo.rows!("""
+      insert into accounts (user_id, name, type, balance, plaid_item_id, plaid_id)
+      select user_id, 'Brokerage', 'Investment', 1100, id, 'broker' from plaid_items
+      returning id
+      """)
+
+    for {name, amount, days_ago} <- [
+          {"BANK CD 3.6 - REDEMPTION PAYOUT BANK CD 3.6 (Cash)", -1000, 2},
+          {"Direct deposit", -100, 4}
+        ] do
+      Repo.query!(
+        """
+        insert into transactions (account_id, user_id, name, amount, date, kind)
+        select id, user_id, $2, $3, $4, 'funds_movement' from accounts where id = $1
+        """,
+        [account.id, name, amount, Date.add(today, -days_ago)]
+      )
+    end
+
+    AccountHistory.bring_up_to_date(account.id, today)
+
+    balances =
+      Repo.rows!("select balance from balances where account_id = $1 order by date", [account.id])
+
+    assert Enum.map(balances, &Decimal.to_integer(&1.balance)) == [
+             1000,
+             1100,
+             1100,
+             1100,
+             1100,
+             1100
+           ]
+  end
+
   test "when saving fails, nothing is saved and the next sync asks for the same changes", %{
     today: today
   } do

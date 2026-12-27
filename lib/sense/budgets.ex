@@ -2,6 +2,9 @@ defmodule Sense.Budgets do
   @moduledoc """
   A monthly amount for each top-level category. What's left of a category that
   carries over is added to its next month's budget. Overspending isn't carried.
+
+  A category can have an amount for the whole year instead. What it spends then only
+  counts against a month once the year's amount is used up.
   """
 
   alias Sense.{Repo, Spending}
@@ -22,14 +25,23 @@ defmodule Sense.Budgets do
 
       budget = List.last(budgets)
       carried_over = carried_over(budgets, spending)
+      yearly = user_id |> list_yearly(Date.end_of_month(month)) |> Map.new(&{&1.id, &1})
 
       categories =
         for category <- budget.categories do
           carried = Map.get(carried_over, category.id, @zero)
           spent = Map.get(spending, {month, category.id}, @zero)
-          available = Decimal.add(category.budgeted, carried)
+
+          budgeted =
+            if yearly[category.id],
+              do: within_yearly_amount(spent, yearly[category.id]),
+              else: category.budgeted
+
+          available = Decimal.add(budgeted, carried)
 
           Map.merge(category, %{
+            budgeted: budgeted,
+            is_yearly: yearly[category.id] != nil,
             carried_over: carried,
             spent: spent,
             available: available,
@@ -47,15 +59,78 @@ defmodule Sense.Budgets do
     end
   end
 
+  # The last money spent is what went over.
+  defp within_yearly_amount(spent, yearly) do
+    over = yearly.left |> Decimal.negate() |> Decimal.max(@zero)
+    spent |> Decimal.sub(over) |> Decimal.max(@zero)
+  end
+
+  @doc """
+  The categories with an amount for the year of this date, and what they spent of it from
+  January 1st up to and including the date. Money back lowers it in any month.
+  """
+  def list_yearly(user_id, date) do
+    spending =
+      user_id
+      |> Spending.totals_by_category(%{date | month: 1, day: 1}, date)
+      |> Enum.group_by(& &1.top_level_category_id, & &1.total)
+
+    yearly =
+      Repo.rows!(
+        """
+        select c.id, c.name, c.color, y.amount as available
+        from yearly_budgets y
+        join categories c on c.id = y.category_id
+        where y.user_id = $1 and y.year = $2 and c.parent_id is null
+        order by y.amount desc, lower(c.name)
+        """,
+        [user_id, date.year]
+      )
+
+    for category <- yearly do
+      spent =
+        spending
+        |> Map.get(category.id, [])
+        |> Enum.reduce(@zero, &Decimal.add/2)
+        |> Decimal.max(@zero)
+
+      Map.merge(category, %{spent: spent, left: Decimal.sub(category.available, spent)})
+    end
+  end
+
+  def set_yearly_amount(user_id, category_id, year, amount) do
+    Repo.query!(
+      """
+      insert into yearly_budgets (category_id, user_id, year, amount)
+      select id, user_id, $3, $4
+      from categories
+      where user_id = $1 and id = $2 and parent_id is null
+      on conflict (category_id, year) do update set amount = excluded.amount
+      """,
+      [user_id, category_id, year, amount]
+    )
+  end
+
+  @doc "The category goes back to its amounts for each month."
+  def delete_yearly_amount(user_id, category_id, year) do
+    Repo.query!(
+      "delete from yearly_budgets where user_id = $1 and category_id = $2 and year = $3",
+      [user_id, category_id, year]
+    )
+  end
+
   @doc "All budgets that are set up, newest first, without their categories."
   def list(user_id) do
     Repo.rows!(
       """
       select b.id, b.month, b.created_at, b.updated_at,
-             coalesce(sum(bc.budgeted_spending) filter (where c.parent_id is null), 0) as budgeted
+             coalesce(sum(bc.budgeted_spending) filter (
+               where c.parent_id is null and y.category_id is null
+             ), 0) as budgeted
       from budgets b
       left join budget_categories bc on bc.budget_id = b.id
       left join categories c on c.id = bc.category_id
+      left join yearly_budgets y on y.category_id = c.id and y.year = extract(year from b.month)
       where b.user_id = $1
       group by b.id
       order by b.month desc
@@ -117,9 +192,29 @@ defmodule Sense.Budgets do
     |> elem(0)
   end
 
-  @doc "Sets up a month with the amounts of the latest month before it."
+  @doc """
+  Sets up a month with the amounts of the latest month before it. The first month of a
+  year also copies that month's yearly amounts.
+  """
   def create(user_id, month) do
     Repo.transact(fn ->
+      Repo.query!(
+        """
+        insert into yearly_budgets (category_id, user_id, year, amount)
+        select y.category_id, y.user_id, extract(year from $2::date), y.amount
+        from yearly_budgets y
+        join budgets previous on previous.id = (#{latest_budget_before_sql()})
+        where y.user_id = $1
+          and y.year = extract(year from previous.month)
+          and not exists (
+            select 1 from budgets b
+            where b.user_id = $1 and extract(year from b.month) = extract(year from $2::date)
+          )
+        on conflict (category_id, year) do nothing
+        """,
+        [user_id, month]
+      )
+
       Repo.query!(
         """
         insert into budgets (user_id, month, expected_income, created_at, updated_at)
@@ -199,10 +294,12 @@ defmodule Sense.Budgets do
     """
     select b.id, b.month, b.expected_income,
            c.id as category_id, c.name, c.color,
-           coalesce(bc.budgeted_spending, 0) as budgeted, coalesce(bc.rollover_enabled, false) as carries_over
+           case when y.category_id is null then coalesce(bc.budgeted_spending, 0) else 0 end as budgeted,
+           y.category_id is null and coalesce(bc.rollover_enabled, false) as carries_over
     from budgets b
     join categories c on c.user_id = b.user_id and c.parent_id is null
     left join budget_categories bc on bc.budget_id = b.id and bc.category_id = c.id
+    left join yearly_budgets y on y.category_id = c.id and y.year = extract(year from b.month)
     where b.user_id = $1 and b.month <= $2
     order by b.month, coalesce(bc.budgeted_spending, 0) desc, lower(c.name)
     """

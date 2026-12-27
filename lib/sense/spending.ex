@@ -27,6 +27,15 @@ defmodule Sense.Spending do
   where not pending
   """
 
+  # Uncategorized money in is income too. Amounts are positive.
+  @income_transactions """
+  select r.transaction_id, r.date, -r.amount as amount, r.category_name,
+         r.category_id is distinct from r.top_level_category_id as has_subcategory
+  from (#{@reportable_transactions}) r
+  left join categories c on c.id = r.top_level_category_id
+  where c.name = 'Income' or (c.id is null and r.amount < 0)
+  """
+
   @doc """
   Spending minus refunds, but at least zero, keyed by `{first_day_of_month, category_id}`.
   Uncategorized money in is income, not a refund.
@@ -81,13 +90,29 @@ defmodule Sense.Spending do
   end
 
   @doc """
-  Spending minus refunds of a category and its subcategories, but at least zero, keyed by
-  the first day of each month.
+  Takes a refund off the days before it as well, so that the total never goes down. The
+  last day's total stays the same.
+  """
+  def without_decreases(daily_totals) do
+    {days, _} =
+      daily_totals
+      |> Enum.reverse()
+      |> Enum.map_reduce(nil, fn day, next_total ->
+        total = if next_total, do: Decimal.min(day.total, next_total), else: day.total
+        {%{day | total: total}, total}
+      end)
+
+    Enum.reverse(days)
+  end
+
+  @doc """
+  Spending minus refunds of a category and its subcategories, keyed by the first day of
+  each month. Negative when more came back than was spent.
   """
   def net_spending_by_month(user_id, category_id, from, to) do
     """
     with reportable_transactions as (#{@reportable_transactions})
-    select date_trunc('month', date::timestamp)::date as month, greatest(sum(amount), 0) as total
+    select date_trunc('month', date::timestamp)::date as month, sum(amount) as total
     from reportable_transactions
     where $4 in (category_id, top_level_category_id)
     group by 1
@@ -171,6 +196,83 @@ defmodule Sense.Spending do
     )
   end
 
+  @doc "Total income from the first date up to and including each day."
+  def cumulative_daily_income(user_id, from, to) do
+    Repo.rows!(
+      """
+      with daily_totals as (
+        select date, sum(amount) as total from (#{@income_transactions}) income group by date
+      )
+      select day::date as date, coalesce(sum(daily.total) over (order by day), 0) as total
+      from generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day') as day
+      left join daily_totals daily on daily.date = day
+      order by day
+      """,
+      [from, to, user_id]
+    )
+  end
+
+  @doc "Keyed by the first day of each month."
+  def income_by_month(user_id, from, to) do
+    """
+    select date_trunc('month', date::timestamp)::date as month, sum(amount) as total
+    from (#{@income_transactions}) income
+    group by 1
+    """
+    |> Repo.rows!([from, to, user_id])
+    |> Map.new(&{&1.month, &1.total})
+  end
+
+  @doc """
+  Income keyed by where it's from: its subcategory, dividends and interest, or else the
+  name of the transaction without its numbers.
+  """
+  def income_by_source(user_id, from, to) do
+    """
+    select case
+             when income.has_subcategory then income.category_name
+             when #{Sense.Investments.dividend_or_interest_sql()} then 'Dividends and interest'
+             else initcap(trim(regexp_replace(
+               regexp_replace(t.name, 'direct deposit|\\(cash\\)|[0-9#*]+', '', 'gi'), '\\s+', ' ', 'g'
+             )))
+           end as source,
+           sum(income.amount) as total
+    from (#{@income_transactions}) income
+    join transactions t on t.id = income.transaction_id
+    group by 1
+    """
+    |> Repo.rows!([from, to, user_id])
+    |> Map.new(&{&1.source, &1.total})
+  end
+
+  @income_and_spending_for_plan """
+  select date_trunc('month', r.date::timestamp)::date as month, r.amount, r.category_name,
+         case when c.id is null then r.amount < 0 else c.name = 'Income' end as is_income
+  from (#{@reportable_transactions}) r
+  left join categories c on c.id = r.top_level_category_id
+  """
+
+  @doc """
+  Each month's income and spending as the retirement plan counts them: without family
+  gifts, and with money back in a spending category lowering spending.
+  """
+  def monthly_income_and_spending_for_plan(user_id, from, to) do
+    Repo.rows!(
+      """
+      select month::date as month,
+             coalesce(-sum(amount) filter (
+               where is_income and category_name is distinct from 'Family gifts'
+             ), 0) as income,
+             coalesce(sum(amount) filter (where not is_income), 0) as spending
+      from generate_series($1::date::timestamp, $2::date::timestamp, interval '1 month') as month
+      left join (#{@income_and_spending_for_plan}) classified using (month)
+      group by month
+      order by month
+      """,
+      [from, to, user_id]
+    )
+  end
+
   @doc """
   Income and spending over twelve months for the retirement plan. Income is the
   median month times twelve, without family gifts. Money back in a spending
@@ -180,13 +282,7 @@ defmodule Sense.Spending do
     [totals] =
       Repo.rows!(
         """
-        with reportable_transactions as (#{@reportable_transactions}),
-        classified as (
-          select date_trunc('month', r.date::timestamp) as month, r.amount, r.category_name,
-                 case when c.id is null then r.amount < 0 else c.name = 'Income' end as is_income
-          from reportable_transactions r
-          left join categories c on c.id = r.top_level_category_id
-        ),
+        with classified as (#{@income_and_spending_for_plan}),
         monthly_income as (
           select -sum(amount) as income
           from classified

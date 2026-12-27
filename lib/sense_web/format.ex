@@ -16,7 +16,8 @@ defmodule SenseWeb.Format do
   def percent(_part, %Decimal{coef: 0}), do: "–"
 
   def percent(part, whole) do
-    "#{part |> Decimal.div(Decimal.abs(whole)) |> Decimal.mult(100) |> Decimal.round(1)}%"
+    percent = part |> Decimal.div(Decimal.abs(whole)) |> Decimal.mult(100) |> Decimal.round(1)
+    String.replace("#{percent}%", "-", "−")
   end
 
   def short_date(date), do: Calendar.strftime(date, "%b %-d, %Y")
@@ -25,6 +26,11 @@ defmodule SenseWeb.Format do
   def account_type("Depository"), do: "Cash"
   def account_type("Investment"), do: "Investments"
   def account_type("CreditCard"), do: "Credit cards"
+
+  @doc "How much of the year has passed at the end of this day, as a whole percentage."
+  def percent_of_year(date) do
+    round(Date.day_of_year(date) / Date.day_of_year(%{date | month: 12, day: 31}) * 100)
+  end
 
   def days_to_go(1), do: "1 day to go"
   def days_to_go(days), do: "#{days} days to go"

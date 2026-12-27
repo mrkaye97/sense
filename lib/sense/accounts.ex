@@ -54,10 +54,10 @@ defmodule Sense.Accounts do
   def signed_balance(%{balance: balance}), do: balance
 
   @doc "What the bank last reported. A missing average cost comes from the trades."
-  def current_holdings(account_id) do
+  def current_holdings(account_ids) do
     Repo.rows!(
       """
-      select h.security_id, s.ticker, s.name, h.quantity, h.price, h.amount, h.date,
+      select h.account_id, h.security_id, s.ticker, s.name, h.quantity, h.price, h.amount, h.date,
              coalesce(h.average_cost, p.average_cost) as average_cost
       from bank_holdings h
       join securities s on s.id = h.security_id
@@ -65,12 +65,12 @@ defmodule Sense.Accounts do
         on p.account_id = h.account_id
        and p.security_id = h.security_id
        and p.held_during @> h.date
-      where h.account_id = $1
-        and h.date = (select max(date) from bank_holdings where account_id = $1)
+      where h.account_id = any($1)
+        and h.date = (select max(date) from bank_holdings where account_id = h.account_id)
         and h.quantity <> 0
       order by h.amount desc
       """,
-      [account_id]
+      [account_ids]
     )
   end
 
