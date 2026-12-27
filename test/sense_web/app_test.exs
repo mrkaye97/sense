@@ -96,6 +96,20 @@ defmodule SenseWeb.AppTest do
     assert has_element?(page, "#comparison", "$35.00 less")
   end
 
+  test "the spending page nets refunds and leaves out card payments and income", %{
+    conn: conn,
+    groceries: groceries
+  } do
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+
+    {:ok, page, _html} = live(conn, ~p"/spending?by=month&compare=last_year")
+    assert has_element?(page, "#comparison", "$50.00")
+    assert has_element?(page, "a[href*='#{groceries}'][href*='compare=last_year']", "Groceries")
+    assert has_element?(page, "button", "Corner shop")
+    refute has_element?(page, "button", "Card payment")
+    refute has_element?(page, "button", "Paycheck")
+  end
+
   test "income leaves out refunds and is listed by source", %{conn: conn, checking: checking} do
     insert_transaction(checking, "Interest 0042", -7, "standard", nil)
     conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")

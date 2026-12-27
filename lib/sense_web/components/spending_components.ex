@@ -1,8 +1,9 @@
 defmodule SenseWeb.SpendingComponents do
   use SenseWeb, :html
 
-  import SenseWeb.LineChart
+  import SenseWeb.{CategoryIcon, LineChart}
 
+  alias Sense.Transactions.Filters
   alias SenseWeb.DateRange
 
   attr :range, DateRange, required: true
@@ -66,10 +67,11 @@ defmodule SenseWeb.SpendingComponents do
   attr :range, DateRange, required: true
   attr :compares_with_last_year, :boolean, required: true
   attr :path_for, :any, required: true, doc: "a function from whether to compare with last year"
+  attr :class, :string, default: nil
 
   def compare_with_links(assigns) do
     ~H"""
-    <nav aria-label="Compare with" class="flex gap-4">
+    <nav aria-label="Compare with" class={["flex gap-4", @class]}>
       <span class="py-1 text-muted">Compare with</span>
       <.link
         :for={{label, last_year} <- [{previous_choice(@range.kind), false}, {"A year earlier", true}]}
@@ -310,4 +312,86 @@ defmodule SenseWeb.SpendingComponents do
   defp tooltip_position(month) when month <= 3, do: "left-0"
   defp tooltip_position(month) when month >= 10, do: "right-0"
   defp tooltip_position(_month), do: "left-1/2 -translate-x-1/2"
+
+  attr :range, DateRange, required: true
+  attr :totals, :map, required: true, doc: "by top-level category id"
+  attr :previous_totals, :map, required: true
+  attr :categories_by_id, :map, required: true
+  attr :compares_with_last_year, :boolean, default: false
+
+  def spending_by_category(assigns) do
+    %{totals: totals, previous_totals: previous_totals} = assigns
+    zero = Decimal.new(0)
+
+    rows =
+      for id <- Enum.uniq(Map.keys(totals) ++ Map.keys(previous_totals)),
+          spent = Decimal.max(totals[id] || zero, zero),
+          previous = Decimal.max(previous_totals[id] || zero, zero),
+          Decimal.positive?(spent) or Decimal.positive?(previous) do
+        %{id: id, category: assigns.categories_by_id[id], spent: spent, previous: previous}
+      end
+
+    rows = Enum.sort_by(rows, & &1.spent, {:desc, Decimal})
+    assigns = assign(assigns, rows: rows, largest: if(rows != [], do: hd(rows).spent))
+
+    ~H"""
+    <.section title="Spending by category">
+      <:actions>
+        <span :if={@range.in_progress} class="hidden text-muted sm:inline">
+          Compared with the same days in {DateRange.previous_label(@range)}
+        </span>
+      </:actions>
+      <p :if={@rows == []} class="py-1.5 text-muted">No spending in these dates.</p>
+      <table :if={@rows != []} class="w-full sm:table-fixed">
+        <thead>
+          <tr class="text-muted">
+            <th class="pb-1 text-left font-normal">Category</th>
+            <th class="hidden sm:table-cell sm:w-1/4"></th>
+            <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
+            <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Before</th>
+            <th class="pb-1 text-right font-normal sm:w-28">Change</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr :for={row <- @rows}>
+            <td class="py-1.5 pr-4">
+              <.link
+                navigate={
+                  if(row.id,
+                    do:
+                      ~p"/categories/#{row.id}?#{compare_params(DateRange.to_params(@range), @compares_with_last_year)}",
+                    else: uncategorized_path(@range)
+                  )
+                }
+                class="flex items-center gap-2.5 hover:underline"
+              >
+                <.category_icon
+                  name={row.category && row.category.name}
+                  color={row.category && row.category.color}
+                />{if row.category, do: row.category.name, else: "Uncategorized"}
+              </.link>
+            </td>
+            <td class="hidden w-1/4 pr-6 sm:table-cell">
+              <div
+                class="h-1.5 rounded-full bg-faint"
+                style={"width: #{percent_of(row.spent, @largest)}%"}
+              >
+              </div>
+            </td>
+            <td class="text-right">{money(row.spent)}</td>
+            <td class="hidden pl-3 text-right text-muted sm:table-cell">{money(row.previous)}</td>
+            <td class="pl-3 text-right text-muted">
+              {signed_money(Decimal.sub(row.spent, row.previous))}
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </.section>
+    """
+  end
+
+  def uncategorized_path(range) do
+    filters = %Filters{category_id: "uncategorized", from: range.from, to: range.to}
+    ~p"/transactions?#{Filters.to_params(filters)}"
+  end
 end

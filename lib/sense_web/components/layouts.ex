@@ -13,6 +13,7 @@ defmodule SenseWeb.Layouts do
         <.nav_link to={~p"/"} current={@current_page == :dashboard}>Dashboard</.nav_link>
         <.nav_link to={~p"/transactions"} current={@current_page == :transactions}>Transactions</.nav_link>
         <.nav_link to={~p"/budgets"} current={@current_page == :budgets}>Budgets</.nav_link>
+        <.nav_link to={~p"/spending"} current={@current_page == :spending}>Spending</.nav_link>
         <.nav_link to={~p"/income"} current={@current_page == :income}>Income</.nav_link>
         <.nav_link to={~p"/investments"} current={@current_page == :investments}>Investments</.nav_link>
         <.nav_link to={~p"/retirement"} current={@current_page == :retirement}>Retirement</.nav_link>

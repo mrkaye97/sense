@@ -137,7 +137,7 @@ defmodule SenseWeb.CategoryLive do
 
   def render(assigns) do
     ~H"""
-    <Layouts.app current_page={:dashboard}>
+    <Layouts.app current_page={:spending}>
       <.page_header title={@category.name}>
         <.date_range_picker
           range={@range}

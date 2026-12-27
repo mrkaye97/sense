@@ -196,6 +196,50 @@ defmodule Sense.Spending do
     )
   end
 
+  @doc """
+  What went in or out of each top-level category. Uncategorized money in is
+  `:uncategorized_income`, because it isn't a refund.
+  """
+  def totals_by_top_level_category(user_id, from, to) do
+    user_id
+    |> totals_by_category(from, to)
+    |> Enum.group_by(fn row ->
+      if row.top_level_category_id == nil and Decimal.negative?(row.total),
+        do: :uncategorized_income,
+        else: row.top_level_category_id
+    end)
+    |> Map.new(fn {category_id, rows} ->
+      {category_id,
+       Enum.reduce(rows, Decimal.new(0), fn row, sum -> Decimal.add(row.total, sum) end)}
+    end)
+  end
+
+  @doc """
+  The largest charge of each top-level category, largest first. Without that, rent would
+  be the only one listed for a whole year.
+  """
+  def list_largest_transaction_by_category(user_id, from, to, limit) do
+    Repo.rows!(
+      """
+      with largest as (
+        select distinct on (r.top_level_category_id) r.transaction_id, r.top_level_category_id
+        from (#{@reportable_transactions}) r
+        where r.amount > 0
+        order by r.top_level_category_id, r.amount desc, r.date desc, r.transaction_id
+      )
+      select t.id, t.date, t.name, t.amount, a.name as account_name,
+             c.name as category_name, c.color as category_color
+      from largest
+      join transactions t on t.id = largest.transaction_id
+      join accounts a on a.id = t.account_id
+      left join categories c on c.id = largest.top_level_category_id
+      order by t.amount desc, t.id
+      limit $4
+      """,
+      [from, to, user_id, limit]
+    )
+  end
+
   @doc "Total income from the first date up to and including each day."
   def cumulative_daily_income(user_id, from, to) do
     Repo.rows!(

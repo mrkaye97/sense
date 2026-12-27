@@ -19,7 +19,7 @@ If you need anything else, use [Sure](https://github.com/we-promise/sure) itself
 - Transactions you can search, sort, split and categorize
 - Rules that rename and categorize transactions
 - Budgets for each month, or for the whole year for uneven spending such as travel
-- Income by source, compared with earlier months and years
+- Spending by category and income by source, compared with earlier months and years
 - Investments across all accounts: holdings, and growth without the money you added
 - Retirement planning, compared with how much you really saved
 - Separate accounts for several people, who can't see each other's finances

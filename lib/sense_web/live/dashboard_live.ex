@@ -108,9 +108,9 @@ defmodule SenseWeb.DashboardLive do
       spending: Spending.cumulative_daily_spending(user_id, range.from, range.until),
       previous_spending:
         Spending.cumulative_daily_spending(user_id, range.previous_from, range.previous_to),
-      totals: totals_by_top_level_category(user_id, range.from, range.until),
+      totals: Spending.totals_by_top_level_category(user_id, range.from, range.until),
       previous_totals:
-        totals_by_top_level_category(user_id, range.previous_from, range.previous_until),
+        Spending.totals_by_top_level_category(user_id, range.previous_from, range.previous_until),
       pending: Spending.pending_spending(user_id, range.from, range.until),
       budget: if(range.kind == "month", do: Budgets.get(user_id, range.from)),
       yearly_budgets:
@@ -128,18 +128,6 @@ defmodule SenseWeb.DashboardLive do
           0
         )
     )
-  end
-
-  # Uncategorized money in is `:uncategorized_income`, because it isn't a refund.
-  defp totals_by_top_level_category(user_id, from, to) do
-    user_id
-    |> Spending.totals_by_category(from, to)
-    |> Enum.group_by(fn row ->
-      if row.top_level_category_id == nil and Decimal.negative?(row.total),
-        do: :uncategorized_income,
-        else: row.top_level_category_id
-    end)
-    |> Map.new(fn {category_id, rows} -> {category_id, total(rows, & &1.total)} end)
   end
 
   defp first_month_shown(range) do
@@ -247,7 +235,10 @@ defmodule SenseWeb.DashboardLive do
     ~H"""
     <section>
       <dl class="mb-5 grid gap-x-6 gap-y-4 *:min-h-18 xl:*:min-h-23 sm:grid-cols-2 xl:grid-cols-[1.5fr_1fr_1.3fr_1.2fr]">
-        <.figure label="Spent" value={money(@spent)}>
+        <.figure
+          label="Spent"
+          value={report_link(%{path: ~p"/spending?#{DateRange.to_params(@range)}", amount: @spent})}
+        >
           <span class={Decimal.negative?(@difference) && "text-positive"}>{money(
             Decimal.abs(@difference)
           )} {if Decimal.negative?(@difference), do: "less", else: "more"}</span>
@@ -255,7 +246,10 @@ defmodule SenseWeb.DashboardLive do
             do: "by #{DateRange.previous_until_label(@range)}",
             else: "in #{DateRange.previous_label(@range)}"}
         </.figure>
-        <.figure label="Income" value={income_link(assigns)}>
+        <.figure
+          label="Income"
+          value={report_link(%{path: ~p"/income?#{DateRange.to_params(@range)}", amount: @income})}
+        >
           <span :if={@budget && @budget.expected_income}>of {money(@budget.expected_income)} expected</span>
         </.figure>
         <.figure
@@ -294,11 +288,9 @@ defmodule SenseWeb.DashboardLive do
     """
   end
 
-  defp income_link(assigns) do
+  defp report_link(assigns) do
     ~H"""
-    <.link navigate={~p"/income?#{DateRange.to_params(@range)}"} class="hover:underline">{money(
-      @income
-    )}</.link>
+    <.link navigate={@path} class="hover:underline">{money(@amount)}</.link>
     """
   end
 
@@ -308,81 +300,6 @@ defmodule SenseWeb.DashboardLive do
     |> Map.values()
     |> Enum.filter(&Decimal.negative?/1)
     |> total(&Decimal.negate/1)
-  end
-
-  attr :range, DateRange, required: true
-  attr :totals, :map, required: true, doc: "by top-level category id"
-  attr :previous_totals, :map, required: true
-  attr :categories_by_id, :map, required: true
-
-  defp spending_by_category(assigns) do
-    %{totals: totals, previous_totals: previous_totals} = assigns
-    zero = Decimal.new(0)
-
-    rows =
-      for id <- Enum.uniq(Map.keys(totals) ++ Map.keys(previous_totals)),
-          spent = Decimal.max(totals[id] || zero, zero),
-          previous = Decimal.max(previous_totals[id] || zero, zero),
-          Decimal.positive?(spent) or Decimal.positive?(previous) do
-        %{id: id, category: assigns.categories_by_id[id], spent: spent, previous: previous}
-      end
-
-    rows = Enum.sort_by(rows, & &1.spent, {:desc, Decimal})
-    assigns = assign(assigns, rows: rows, largest: if(rows != [], do: hd(rows).spent))
-
-    ~H"""
-    <.section title="Spending by category">
-      <:actions>
-        <span :if={@range.in_progress} class="hidden text-muted sm:inline">
-          Compared with the same days in {DateRange.previous_label(@range)}
-        </span>
-      </:actions>
-      <p :if={@rows == []} class="py-1.5 text-muted">No spending in these dates.</p>
-      <table :if={@rows != []} class="w-full sm:table-fixed">
-        <thead>
-          <tr class="text-muted">
-            <th class="pb-1 text-left font-normal">Category</th>
-            <th class="hidden sm:table-cell sm:w-1/4"></th>
-            <th class="pb-1 text-right font-normal sm:w-28">Spent</th>
-            <th class="hidden pb-1 text-right font-normal sm:table-cell sm:w-28">Before</th>
-            <th class="pb-1 text-right font-normal sm:w-28">Change</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr :for={row <- @rows}>
-            <td class="py-1.5 pr-4">
-              <.link
-                navigate={
-                  if(row.id,
-                    do: ~p"/categories/#{row.id}?#{DateRange.to_params(@range)}",
-                    else: uncategorized_path(@range)
-                  )
-                }
-                class="flex items-center gap-2.5 hover:underline"
-              >
-                <.category_icon
-                  name={row.category && row.category.name}
-                  color={row.category && row.category.color}
-                />{if row.category, do: row.category.name, else: "Uncategorized"}
-              </.link>
-            </td>
-            <td class="hidden w-1/4 pr-6 sm:table-cell">
-              <div
-                class="h-1.5 rounded-full bg-faint"
-                style={"width: #{percent_of(row.spent, @largest)}%"}
-              >
-              </div>
-            </td>
-            <td class="text-right">{money(row.spent)}</td>
-            <td class="hidden pl-3 text-right text-muted sm:table-cell">{money(row.previous)}</td>
-            <td class="pl-3 text-right text-muted">
-              {signed_money(Decimal.sub(row.spent, row.previous))}
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </.section>
-    """
   end
 
   attr :budget, :map, required: true
@@ -709,11 +626,6 @@ defmodule SenseWeb.DashboardLive do
 
   defp dashboard_path(period, range_params),
     do: ~p"/?#{Map.put(range_params, :period, period)}"
-
-  defp uncategorized_path(range) do
-    filters = %Filters{category_id: "uncategorized", from: range.from, to: range.to}
-    ~p"/transactions?#{Filters.to_params(filters)}"
-  end
 
   # Over budget first, then the ones closest to their limit. Nothing can be done
   # about a category that spent exactly its budget, such as rent, so it's last.

@@ -117,6 +117,7 @@ defmodule SenseWeb.IncomeLive do
 
       <.compare_with_links
         :if={@range.kind != "year"}
+        class="mb-6"
         range={@range}
         compares_with_last_year={@compares_with_last_year}
         path_for={&income_path(DateRange.to_params(@range), &1)}
