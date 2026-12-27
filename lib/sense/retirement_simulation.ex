@@ -117,11 +117,11 @@ defmodule Sense.RetirementSimulation do
       success: success_rate(plan, retirement_year, paths),
       worst_years_first:
         success_rate(plan, retirement_year, worst_years_first(plan, retirement_year, paths)),
-      earliest_year_reaching_target:
-        Enum.find(
-          possible_retirement_years(plan),
-          &(success_rate(plan, &1, paths) >= inputs.target)
-        ),
+      earliest_year_reaching_target: earliest_year_reaching_target(plan, inputs.target, paths),
+      earliest_year_reaching_target_with_uncertain_entry:
+        Map.new(inputs.plans_with_uncertain_entry, fn {id, plan} ->
+          {id, earliest_year_reaching_target(plan, inputs.target, paths)}
+        end),
       by_return_and_savings:
         for {annual_return, savings_rates} <- returns_and_savings_rates(inputs) do
           {annual_return,
@@ -137,6 +137,10 @@ defmodule Sense.RetirementSimulation do
            end}
         end
     }
+  end
+
+  defp earliest_year_reaching_target(plan, target, paths) do
+    Enum.find(possible_retirement_years(plan), &(success_rate(plan, &1, paths) >= target))
   end
 
   @doc "The yearly returns that `chances/1` tries, each with the savings rates tried."

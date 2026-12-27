@@ -46,7 +46,7 @@ defmodule Sense.Retirement do
   def list_streams(plan_id) do
     Repo.rows!(
       """
-      select id, kind, name, annual_amount, start_year, end_year, indexed, valued_on
+      select id, kind, name, annual_amount, start_year, end_year, indexed, uncertain, valued_on
       from retirement_plan_streams
       where retirement_plan_id = $1
       order by kind, start_year nulls first, lower(name)
@@ -126,7 +126,10 @@ defmodule Sense.Retirement do
     total
   end
 
-  @doc "The plan as `Sense.RetirementSimulation` expects it, or nil while something is missing."
+  @doc """
+  The plan as `Sense.RetirementSimulation` expects it, or nil while something is missing.
+  Leaves out the uncertain entries.
+  """
   def simulation_plan(plan, streams, starting_point, today) do
     if plan.birth_year && today.year in plan.birth_year..(plan.birth_year + plan.end_age)//1 do
       %{
@@ -142,8 +145,20 @@ defmodule Sense.Retirement do
         end_age: plan.end_age,
         streams:
           living_costs(starting_point.yearly_spending) ++
-            Enum.map(streams, &simulation_stream(&1, plan.inflation_rate, today))
+            for(
+              stream <- streams,
+              not stream.uncertain,
+              do: simulation_stream(stream, plan.inflation_rate, today)
+            )
       }
+    end
+  end
+
+  @doc "For each uncertain entry, by id, the plan if only that one happens."
+  def simulation_plans_with_uncertain_entry(plan, streams, starting_point, today) do
+    for %{uncertain: true} = stream <- streams, into: %{} do
+      streams = [%{stream | uncertain: false} | streams]
+      {stream.id, simulation_plan(plan, streams, starting_point, today)}
     end
   end
 
@@ -249,7 +264,8 @@ defmodule Sense.Retirement do
         if(one_off, do: start_year || today.year, else: start_year),
         if(one_off, do: nil, else: end_year),
         params["indexed"] == "true",
-        today
+        today,
+        params["uncertain"] == "true"
       ]
 
       if stream_id do
@@ -259,7 +275,8 @@ defmodule Sense.Retirement do
           """
           update retirement_plan_streams
           set kind = $2, name = $3, annual_amount = $4, start_year = $5, end_year = $6, indexed = $7,
-              valued_on = case when annual_amount = $4 and indexed = $7 then valued_on else $8 end
+              valued_on = case when annual_amount = $4 and indexed = $7 then valued_on else $8 end,
+              uncertain = $9
           where id = $1
           """,
           [stream_id | values]
@@ -268,8 +285,8 @@ defmodule Sense.Retirement do
         Repo.query!(
           """
           insert into retirement_plan_streams
-            (retirement_plan_id, kind, name, annual_amount, start_year, end_year, indexed, valued_on)
-          values ($1, $2, $3, $4, $5, $6, $7, $8)
+            (retirement_plan_id, kind, name, annual_amount, start_year, end_year, indexed, valued_on, uncertain)
+          values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
           """,
           [plan_id | values]
         )

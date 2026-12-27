@@ -13,7 +13,8 @@ defmodule SenseWeb.RetirementLive do
     annual_amount: nil,
     start_year: nil,
     end_year: nil,
-    indexed: true
+    indexed: true,
+    uncertain: false
   }
 
   def mount(_params, _session, socket) do
@@ -112,12 +113,21 @@ defmodule SenseWeb.RetirementLive do
   defp assign_forecast(socket, simulation_plan, retirement_year) do
     %{plan: plan, start: start} = socket.assigns
 
+    plans_with_uncertain_entry =
+      Retirement.simulation_plans_with_uncertain_entry(
+        plan,
+        socket.assigns.plan_streams,
+        start,
+        simulation_plan.as_of
+      )
+
     inputs = %{
       plan: simulation_plan,
       retirement_year: retirement_year,
       yearly_income: start.yearly_income,
       savings_rate: start.savings_rate,
-      target: plan.success_target
+      target: plan.success_target,
+      plans_with_uncertain_entry: plans_with_uncertain_entry
     }
 
     cached_chances = RetirementSimulation.cached_chances(inputs)
@@ -126,6 +136,11 @@ defmodule SenseWeb.RetirementLive do
     socket
     |> assign(
       years: RetirementSimulation.years(simulation_plan, retirement_year),
+      earliest_year: RetirementSimulation.earliest_retirement_year(simulation_plan),
+      earliest_year_with_uncertain_entry:
+        Map.new(plans_with_uncertain_entry, fn {id, plan} ->
+          {id, RetirementSimulation.earliest_retirement_year(plan)}
+        end),
       history:
         if(not Date.after?(Date.shift(first_date, year: 1), simulation_plan.as_of),
           do:
@@ -217,6 +232,8 @@ defmodule SenseWeb.RetirementLive do
       |> Decimal.to_string(:normal)
 
   defp stream_years(%{kind: "one_off"} = stream), do: "once, in #{stream.start_year}"
+
+  defp stream_years(%{start_year: year, end_year: year}) when year != nil, do: "in #{year}"
 
   defp stream_years(stream),
     do: "#{stream.start_year || "now"} to #{stream.end_year || "end of plan"}"
@@ -315,6 +332,14 @@ defmodule SenseWeb.RetirementLive do
             class={@chances.ok? && simulation_status(@chances, @chances_are_current) && "opacity-45"}
           />
         </.section>
+        <.uncertain_entries
+          :if={@earliest_year_with_uncertain_entry != %{}}
+          streams={Enum.filter(@plan_streams, & &1.uncertain)}
+          earliest_year={@earliest_year}
+          earliest_year_with_uncertain_entry={@earliest_year_with_uncertain_entry}
+          chances={@chances.result}
+          plan={@plan}
+        />
       </div>
 
       <div :if={@years != []} class="mt-9 grid gap-x-12 gap-y-9 lg:grid-cols-2">
@@ -364,7 +389,8 @@ defmodule SenseWeb.RetirementLive do
               <span>{stream.name}</span>
               <span class="text-muted">
                 {stream_kind(stream.kind)}, {stream_years(stream)}{if !stream.indexed,
-                  do: ", doesn't rise with inflation"}
+                  do: ", doesn't rise with inflation"}{if stream.uncertain,
+                  do: ", uncertain"}
               </span>
               <span class="ml-auto">{dollars(stream.annual_amount)}</span>
               <button
@@ -416,6 +442,79 @@ defmodule SenseWeb.RetirementLive do
     </Layouts.app>
     """
   end
+
+  attr :streams, :list, required: true
+  attr :earliest_year, :integer, required: true
+  attr :earliest_year_with_uncertain_entry, :map, required: true
+  attr :chances, :map, required: true
+  attr :plan, :map, required: true
+
+  defp uncertain_entries(assigns) do
+    ~H"""
+    <.section title="If something uncertain happens" class="lg:col-span-3">
+      <p class="mb-2 text-muted">
+        The rest of this page leaves these out. Each row adds only that one to the plan.
+      </p>
+      <div class="overflow-x-auto">
+        <table id="uncertain-entries" class="w-full">
+          <thead>
+            <tr class="text-right text-muted">
+              <th class="text-left font-normal">Added to the plan</th>
+              <th class="pl-3 font-normal">Earliest year</th>
+              <th class="pl-3 font-normal">
+                Earliest with a {share(@plan.success_target)} chance
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr class="text-right">
+              <td class="py-1.5 text-left">Nothing</td>
+              <td class="whitespace-nowrap pl-3">{year_and_age(@earliest_year, @plan)}</td>
+              <td class="whitespace-nowrap pl-3">
+                <.simulated_year
+                  result={Map.fetch(@chances || %{}, :earliest_year_reaching_target)}
+                  plan={@plan}
+                />
+              </td>
+            </tr>
+            <tr :for={stream <- @streams} class="text-right">
+              <td class="py-1.5 text-left">
+                {stream.name}
+                <span class="text-muted">{dollars(stream.annual_amount)}, {stream_years(stream)}</span>
+              </td>
+              <td class="whitespace-nowrap pl-3">
+                {year_and_age(@earliest_year_with_uncertain_entry[stream.id], @plan)}
+              </td>
+              <td class="whitespace-nowrap pl-3">
+                <.simulated_year
+                  result={
+                    Map.fetch(
+                      (@chances && @chances.earliest_year_reaching_target_with_uncertain_entry) || %{},
+                      stream.id
+                    )
+                  }
+                  plan={@plan}
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </.section>
+    """
+  end
+
+  attr :result, :any,
+    required: true,
+    doc: "`{:ok, year | nil}`, or `:error` before it's simulated"
+
+  attr :plan, :map, required: true
+
+  defp simulated_year(%{result: :error} = assigns), do: ~H|<.placeholder class="h-4 w-20" />|
+  defp simulated_year(assigns), do: ~H|{year_and_age(elem(@result, 1), @plan)}|
+
+  defp year_and_age(nil, _plan), do: "None"
+  defp year_and_age(year, plan), do: "#{year}, at #{year - plan.birth_year}"
 
   attr :history, :map, required: true, doc: "from `Sense.Retirement.savings_and_forecast/4`"
 
@@ -825,6 +924,9 @@ defmodule SenseWeb.RetirementLive do
       <label class="flex items-center gap-1.5 py-1">
         <input type="checkbox" name="indexed" value="true" checked={@stream.indexed} />
         Rises with inflation
+      </label>
+      <label class="flex items-center gap-1.5 py-1">
+        <input type="checkbox" name="uncertain" value="true" checked={@stream.uncertain} /> Uncertain
       </label>
       <button class="button-primary">Save</button>
       <button type="button" phx-click="cancel" class="button">Cancel</button>

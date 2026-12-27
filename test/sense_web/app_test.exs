@@ -241,6 +241,35 @@ defmodule SenseWeb.AppTest do
 
     assert render_async(page, 5000) =~
              "The same returns with the worst years right after retiring"
+
+    forecast = page |> element("#retirement-chart") |> render()
+    page |> element("button", "Add") |> render_click()
+
+    page
+    |> form("#stream-form",
+      kind: "income",
+      name: "Inheritance",
+      annual_amount: "5000000",
+      start_year: "2050",
+      end_year: "2050",
+      uncertain: "true"
+    )
+    |> render_submit()
+
+    assert page |> element("#retirement-chart") |> render() == forecast
+
+    render_async(page, 5000)
+
+    [without_inheritance, with_inheritance] =
+      for name <- ["Nothing", "Inheritance"] do
+        row = page |> element("#uncertain-entries tr", name) |> render()
+        for [year] <- Regex.scan(~r/(\d{4}), at/, row, capture: :all_but_first), do: year
+      end
+
+    assert [earliest, earliest_with_target_chance] = without_inheritance
+    assert [earlier, earlier_with_target_chance] = with_inheritance
+    assert earlier < earliest
+    assert earlier_with_target_chance < earliest_with_target_chance
   end
 
   test "a category that the classifier chose is reviewed until a person confirms it", %{
