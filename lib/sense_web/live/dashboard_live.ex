@@ -19,6 +19,7 @@ defmodule SenseWeb.DashboardLive do
   alias SenseWeb.{DateRange, Period, TransactionModal}
 
   @review_limit 6
+  @percent_used_when_close_to_limit 80
   @recent_limit 8
   @fewest_months_shown 6
   @most_months_shown 12
@@ -338,12 +339,16 @@ defmodule SenseWeb.DashboardLive do
   end
 
   defp budget(assigns) do
+    {over_or_close, within_budget} =
+      assigns.budget.categories
+      |> Enum.filter(&(not &1.is_yearly and Budgets.used?(&1)))
+      |> Enum.split_with(&over_or_close_to_limit?/1)
+
     assigns =
       assign(assigns,
-        categories:
-          assigns.budget.categories
-          |> Enum.filter(&(not &1.is_yearly and Budgets.used?(&1)))
-          |> Enum.sort_by(&urgency/1)
+        over_or_close: Enum.sort_by(over_or_close, &urgency/1),
+        within_budget_count: length(within_budget),
+        has_uncategorized: Decimal.positive?(assigns.budget.uncategorized_spent)
       )
 
     ~H"""
@@ -352,17 +357,17 @@ defmodule SenseWeb.DashboardLive do
         <.link
           navigate={~p"/budgets?#{%{month: Calendar.strftime(@range.from, "%Y-%m")}}"}
           class="accent-link"
-        >Edit budget</.link>
+        >Full budget</.link>
       </:actions>
-      <table class="w-full sm:table-fixed">
+      <table :if={@over_or_close != [] or @has_uncategorized} class="w-full sm:table-fixed">
         <.budget_columns />
         <tbody>
           <.budget_row
-            :for={category <- @categories}
+            :for={category <- @over_or_close}
             category={category}
             range_params={DateRange.to_params(@range)}
           />
-          <tr :if={Decimal.positive?(@budget.uncategorized_spent)} class="clickable-row">
+          <tr :if={@has_uncategorized} class="clickable-row">
             <td class="py-1.5 pr-4" colspan="2">
               <.link
                 navigate={uncategorized_path(@range)}
@@ -377,6 +382,13 @@ defmodule SenseWeb.DashboardLive do
           </tr>
         </tbody>
       </table>
+      <p :if={@within_budget_count > 0} class="mt-2 text-muted">
+        {cond do
+          @over_or_close == [] -> "No category is over or close to its limit."
+          @within_budget_count == 1 -> "1 other category is within budget."
+          true -> "#{@within_budget_count} other categories are within budget."
+        end}
+      </p>
     </.section>
     """
   end
@@ -710,14 +722,18 @@ defmodule SenseWeb.DashboardLive do
   defp dashboard_path(period, range_params),
     do: ~p"/?#{Map.put(range_params, :period, period)}"
 
-  # Over budget first, then the ones closest to their limit. Nothing can be done
-  # about a category that spent exactly its budget, such as rent, so it's last.
+  # Nothing can be done about a category that spent exactly its budget, such as rent.
+  defp over_or_close_to_limit?(category) do
+    Decimal.negative?(category.left) or
+      (Decimal.positive?(category.left) and
+         Budgets.percent_used(category) >= @percent_used_when_close_to_limit)
+  end
+
+  # Over budget first, then the ones closest to their limit.
   defp urgency(category) do
-    cond do
-      Decimal.negative?(category.left) -> {0, Decimal.to_float(category.left)}
-      Decimal.equal?(category.left, 0) -> {2, 0}
-      true -> {1, -Budgets.percent_used(category)}
-    end
+    if Decimal.negative?(category.left),
+      do: {0, Decimal.to_float(category.left)},
+      else: {1, -Budgets.percent_used(category)}
   end
 
   defp top_level_category(categories_by_id, category_id) do

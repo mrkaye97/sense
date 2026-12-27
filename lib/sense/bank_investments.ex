@@ -5,8 +5,6 @@ defmodule Sense.BankInvestments do
 
   import Sense.BankTransactions, only: [decimal: 1]
 
-  require Logger
-
   @cash_types ~w(cash fee transfer contribution withdrawal)
   @brokerage_cash "CUR:USD"
   @zero Decimal.new(0)
@@ -36,11 +34,6 @@ defmodule Sense.BankInvestments do
     holdings_value = sum(Enum.map(holdings, &value/1))
     reported_cash = sum(Enum.map(cash_holdings, &value/1))
     total = decimal(reported_balance)
-
-    # Temporary, to see what each bank sends.
-    Logger.info(
-      "Investment report #{inspect(%{account: account.id, date: date, balance: total, holdings: holdings_value, cash: cash_holdings != [] && reported_cash, without_ticker: for(h <- investments.holdings, s = investments.securities[h["security_id"]], s["ticker_symbol"] in [nil, ""], do: {s["name"], s["type"], value(h)})})}"
-    )
 
     case {cash_holdings, total} do
       {[], nil} -> %{balance: nil, cash: nil, date: date}

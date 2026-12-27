@@ -101,107 +101,122 @@ defmodule SenseWeb.TransactionsLive do
     ~H"""
     <Layouts.app current_page={:transactions}>
       <.page_header title="Transactions" />
-      <form
-        id="transaction-filters"
-        phx-change="filter"
-        phx-submit="filter"
-        class="flex flex-wrap items-center gap-2"
-      >
-        <input
-          type="search"
-          name="search"
-          value={@filters.search}
-          placeholder="Name, note or amount"
-          aria-label="Search"
-          phx-debounce="200"
-          class="field w-48"
-        />
-        <.filter_select
-          name="account_id"
-          label="All accounts"
-          selected={@filters.account_id}
-          options={Enum.map(@accounts, &{&1.id, &1.name})}
-        />
-        <.filter_select
-          name="category_id"
-          label="All categories"
-          selected={@filters.category_id}
-          options={[
-            {"uncategorized", "Uncategorized"} | Enum.map(@categories, &{&1.id, &1.full_name})
-          ]}
-        />
-        <.filter_select
-          name="type"
-          label="All types"
-          selected={@filters.type}
-          options={[{"expense", "Expenses"}, {"income", "Income"}, {"transfer", "Transfers"}]}
-        />
-        <input
-          type="date"
-          name="from"
-          value={@filters.from}
-          aria-label="From"
-          class={["field", @filters.from == nil && "text-muted"]}
-        />
-        <input
-          type="date"
-          name="to"
-          value={@filters.to}
-          aria-label="To"
-          class={["field", @filters.to == nil && "text-muted"]}
-        />
-        <div class="flex gap-2">
+      <div class="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-muted">
+        <form
+          id="transaction-filters"
+          phx-change="filter"
+          phx-submit="filter"
+          class="flex gap-2 max-sm:w-full"
+        >
           <input
-            :for={
-              {name, value, label} <- [
-                {"smallest_amount", @filters.smallest_amount, "Min $"},
-                {"largest_amount", @filters.largest_amount, "Max $"}
-              ]
-            }
-            name={name}
-            value={value}
-            placeholder={label}
-            aria-label={label}
-            inputmode="decimal"
+            type="search"
+            name="search"
+            value={@filters.search}
+            placeholder="Name, note or amount"
+            aria-label="Search"
             phx-debounce="200"
-            class="field w-20"
+            class="field text-text max-sm:min-w-0 max-sm:flex-1 sm:w-56"
           />
-        </div>
-        <.filter_select
-          name="sort"
-          label="Newest first"
-          selected={@filters.sort}
-          options={[
-            {"date_asc", "Oldest first"},
-            {"amount_desc", "Largest amount first"},
-            {"amount_asc", "Smallest amount first"},
-            {"name_asc", "Name (A–Z)"},
-            {"name_desc", "Name (Z–A)"}
-          ]}
-        />
-      </form>
-      <div class="my-4 flex min-h-7.5 flex-wrap items-center gap-3 text-muted">
-        <p id="transaction-totals">
-          {whole_number(@totals.count)} transactions · {money(@totals.income)} in · {money(
-            @totals.expenses
-          )} out
-        </p>
+          <details
+            id="more-filters"
+            phx-mounted={JS.ignore_attributes("open")}
+            phx-click-away={JS.remove_attribute("open")}
+            phx-window-keydown={JS.remove_attribute("open")}
+            phx-key="Escape"
+            class="relative"
+          >
+            <summary class="button before:order-1 before:rotate-0">Filters</summary>
+            <div class="absolute top-full right-0 z-20 mt-1 grid w-72 grid-cols-2 gap-2 rounded-md border border-edge bg-raised p-3 shadow-lg shadow-black/30 sm:right-auto sm:left-0">
+              <.filter_select
+                name="account_id"
+                label="All accounts"
+                selected={@filters.account_id}
+                options={Enum.map(@accounts, &{&1.id, &1.name})}
+              />
+              <.filter_select
+                name="category_id"
+                label="All categories"
+                selected={@filters.category_id}
+                options={[
+                  {"uncategorized", "Uncategorized"} | Enum.map(@categories, &{&1.id, &1.full_name})
+                ]}
+              />
+              <.filter_select
+                name="type"
+                label="All types"
+                selected={@filters.type}
+                options={type_options()}
+              />
+              <label :for={
+                {name, date, label} <- [{"from", @filters.from, "From"}, {"to", @filters.to, "To"}]
+              }>
+                <span class="text-xs">{label}</span>
+                <input
+                  type="date"
+                  name={name}
+                  value={date}
+                  class={["field w-full", date && "text-text"]}
+                />
+              </label>
+              <input
+                :for={
+                  {name, value, label} <- [
+                    {"smallest_amount", @filters.smallest_amount, "Min $"},
+                    {"largest_amount", @filters.largest_amount, "Max $"}
+                  ]
+                }
+                name={name}
+                value={value}
+                placeholder={label}
+                aria-label={label}
+                inputmode="decimal"
+                phx-debounce="200"
+                class="field w-full text-text"
+              />
+              <.filter_select
+                name="sort"
+                label="Newest first"
+                selected={@filters.sort}
+                options={[
+                  {"date_asc", "Oldest first"},
+                  {"amount_desc", "Largest amount first"},
+                  {"amount_asc", "Smallest amount first"},
+                  {"name_asc", "Name (A–Z)"},
+                  {"name_desc", "Name (Z–A)"}
+                ]}
+              />
+            </div>
+          </details>
+        </form>
+        <.link
+          :for={{field, text} <- filters_in_use(@filters, @accounts, @categories)}
+          patch={transactions_path(Map.put(@filters, field, nil))}
+          aria-label={"Remove filter: #{text}"}
+          class="rounded-md bg-highlight px-2 py-0.5 text-text hover:text-muted"
+        >{text} ×</.link>
         <.link
           :if={@filters != %Filters{sort: @filters.sort}}
           patch={transactions_path(%Filters{sort: @filters.sort})}
           class="accent-link"
         >Clear filters</.link>
-        <a
-          :if={@totals.count > 0}
-          href={~p"/transactions/export?#{Filters.to_params(@filters)}"}
-          download
-          class="accent-link"
-        >Export CSV</a>
+        <div :if={MapSet.size(@selected_ids) == 0} class="flex flex-wrap gap-x-3 sm:ml-auto">
+          <p id="transaction-totals">
+            {whole_number(@totals.count)} transactions · {money(@totals.income)} in · {money(
+              @totals.expenses
+            )} out
+          </p>
+          <a
+            :if={@totals.count > 0}
+            href={~p"/transactions/export?#{Filters.to_params(@filters)}"}
+            download
+            class="accent-link"
+          >Export CSV</a>
+        </div>
         <form
           :if={MapSet.size(@selected_ids) > 0}
           id="selected-transactions"
           phx-submit="change_selected"
-          class="flex flex-wrap items-center gap-2 lg:ml-auto"
+          class="flex flex-wrap items-center gap-2 sm:ml-auto"
         >
           <span class="whitespace-nowrap">{MapSet.size(@selected_ids)} selected</span>
           <select name="category_id" aria-label="New category" class="field w-40">
@@ -249,7 +264,7 @@ defmodule SenseWeb.TransactionsLive do
     <select
       name={@name}
       aria-label={@label}
-      class={["field w-36", @selected in [nil, ""] && "text-muted"]}
+      class={["field col-span-2 w-full", @selected && "text-text"]}
     >
       <option value="">{@label}</option>
       <option :for={{value, text} <- @options} value={value} selected={value == @selected}>
@@ -257,6 +272,27 @@ defmodule SenseWeb.TransactionsLive do
       </option>
     </select>
     """
+  end
+
+  defp type_options,
+    do: [{"expense", "Expenses"}, {"income", "Income"}, {"transfer", "Transfers"}]
+
+  # The search is already visible, and the order isn't a filter.
+  defp filters_in_use(filters, accounts, categories) do
+    account = Enum.find(accounts, &(&1.id == filters.account_id))
+    category = Enum.find(categories, &(&1.id == filters.category_id))
+
+    for {field, text} <- [
+          account_id: if(account, do: account.name, else: "Unknown account"),
+          category_id: if(category, do: category.full_name, else: "Uncategorized"),
+          type: Map.new(type_options())[filters.type],
+          from: filters.from && "From #{short_date(filters.from)}",
+          to: filters.to && "To #{short_date(filters.to)}",
+          smallest_amount: filters.smallest_amount && "Min #{money(filters.smallest_amount)}",
+          largest_amount: filters.largest_amount && "Max #{money(filters.largest_amount)}"
+        ],
+        Map.fetch!(filters, field) != nil,
+        do: {field, text}
   end
 
   defp transactions_path(filters), do: ~p"/transactions?#{Filters.to_params(filters)}"

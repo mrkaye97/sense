@@ -8,39 +8,54 @@ defmodule SenseWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <header>
-      <nav class="mx-auto flex max-w-6xl flex-wrap items-center gap-x-2.5 px-4 pt-3 sm:gap-x-6">
-        <.nav_link to={~p"/"} current={@current_page == :dashboard}>Dashboard</.nav_link>
-        <.nav_link to={~p"/transactions"} current={@current_page == :transactions}>Transactions</.nav_link>
-        <.nav_link to={~p"/budgets"} current={@current_page == :budgets}>Budgets</.nav_link>
-        <.nav_link to={~p"/spending"} current={@current_page == :spending}>Spending</.nav_link>
-        <.nav_link to={~p"/income"} current={@current_page == :income}>Income</.nav_link>
-        <.nav_link to={~p"/investments"} current={@current_page == :investments}>Investments</.nav_link>
-        <.nav_link to={~p"/retirement"} current={@current_page == :retirement}>Retirement</.nav_link>
-        <.nav_link to={~p"/accounts"} current={@current_page == :accounts}>Accounts</.nav_link>
-        <div class="hidden flex-1 items-center gap-x-6 lg:flex">
-          <.less_used_links current_page={@current_page} />
-        </div>
+    <header class="mx-auto max-w-6xl px-4 pt-3">
+      <nav aria-label="Main" class="flex items-center gap-x-2.5 sm:gap-x-6">
+        <.nav_link
+          :for={{label, pages} <- sections()}
+          to={hd(pages).path}
+          current={Enum.any?(pages, &(&1.page == @current_page))}
+        >{label}</.nav_link>
         <details
-          id="more-pages"
+          id="account-menu"
           phx-click-away={JS.remove_attribute("open")}
           phx-window-keydown={JS.remove_attribute("open")}
           phx-key="Escape"
-          class="relative ml-auto lg:hidden"
+          class="relative ml-auto"
         >
-          <summary class={[
-            "gap-1 py-1 before:order-1 before:rotate-0 hover:text-text",
-            if(@current_page in [:rules, :import, :invite, :settings],
-              do: "text-text",
-              else: "text-muted"
-            )
-          ]}>
-            More
+          <summary
+            aria-label="Settings and more"
+            class={[
+              "py-1 before:hidden hover:text-text",
+              if(@current_page in [:invite, :settings], do: "text-text", else: "text-muted")
+            ]}
+          >
+            <svg
+              viewBox="0 0 20 20"
+              class="size-5"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            >
+              <circle cx="10" cy="7" r="3" /><path
+                d="M4 17c.6-3.2 3-5 6-5s5.4 1.8 6 5"
+                stroke-linecap="round"
+              />
+            </svg>
           </summary>
           <div class="absolute top-full right-0 z-20 flex w-36 flex-col rounded-md border border-edge bg-raised px-3 py-1.5 shadow-lg shadow-black/30 *:py-1.5">
-            <.less_used_links current_page={@current_page} />
+            <.nav_link to={~p"/settings"} current={@current_page == :settings}>Settings</.nav_link>
+            <.nav_link to={~p"/invite"} current={@current_page == :invite}>Invite</.nav_link>
+            <.link href={~p"/sign-out"} method="delete" class="text-muted hover:text-text">Sign out</.link>
           </div>
         </details>
+      </nav>
+      <nav
+        :for={{label, [_, _ | _] = pages} <- sections()}
+        :if={Enum.any?(pages, &(&1.page == @current_page))}
+        aria-label={label}
+        class="mt-1 flex gap-x-5 border-t border-line pt-1"
+      >
+        <.nav_link :for={page <- pages} to={page.path} current={page.page == @current_page}>{page.name}</.nav_link>
       </nav>
     </header>
     <main class="mx-auto max-w-6xl px-4 py-5">{render_slot(@inner_block)}</main>
@@ -57,20 +72,31 @@ defmodule SenseWeb.Layouts do
     """
   end
 
-  attr :current_page, :atom, required: true
-
-  defp less_used_links(assigns) do
-    ~H"""
-    <.nav_link to={~p"/rules"} current={@current_page == :rules}>Rules</.nav_link>
-    <.nav_link to={~p"/import"} current={@current_page == :import}>Import</.nav_link>
-    <.nav_link to={~p"/invite"} current={@current_page == :invite} class="lg:ml-auto">Invite</.nav_link>
-    <.nav_link to={~p"/settings"} current={@current_page == :settings}>Settings</.nav_link>
-    <.link href={~p"/sign-out"} method="delete" class="py-1 text-muted hover:text-text">Sign out</.link>
-    """
+  defp sections do
+    [
+      {"Dashboard", [%{page: :dashboard, name: "Dashboard", path: ~p"/"}]},
+      {"Transactions",
+       [
+         %{page: :transactions, name: "All", path: ~p"/transactions"},
+         %{page: :rules, name: "Rules", path: ~p"/rules"},
+         %{page: :import, name: "Import", path: ~p"/import"}
+       ]},
+      {"Cash flow",
+       [
+         %{page: :spending, name: "Spending", path: ~p"/spending"},
+         %{page: :income, name: "Income", path: ~p"/income"},
+         %{page: :budgets, name: "Budgets", path: ~p"/budgets"}
+       ]},
+      {"Net worth",
+       [
+         %{page: :accounts, name: "Accounts", path: ~p"/accounts"},
+         %{page: :investments, name: "Investments", path: ~p"/investments"},
+         %{page: :retirement, name: "Retirement", path: ~p"/retirement"}
+       ]}
+    ]
   end
 
   attr :to, :string, required: true
-  attr :class, :string, default: nil
   attr :current, :boolean, required: true
   slot :inner_block, required: true
 
@@ -79,7 +105,7 @@ defmodule SenseWeb.Layouts do
     <.link
       navigate={@to}
       aria-current={@current && "page"}
-      class={["py-1 text-muted hover:text-text aria-[current=page]:text-text", @class]}
+      class="py-1 whitespace-nowrap text-muted hover:text-text aria-[current=page]:text-text"
     >{render_slot(@inner_block)}</.link>
     """
   end
