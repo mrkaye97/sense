@@ -2,6 +2,7 @@ defmodule SenseWeb.CategoryIcon do
   use Phoenix.Component
 
   @paths %{
+    "Alcohol" => "M7 3h10v5a5 5 0 0 1-10 0zM7 8h10M12 13v8M8 21h8",
     "Education" => "M2 9l10-5 10 5-10 5zM6 11.5v5c3 2.5 9 2.5 12 0v-5",
     "Entertainment" => "M4 5h16v14H4zM10 9l5 3-5 3z",
     "Fees" => "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6",
