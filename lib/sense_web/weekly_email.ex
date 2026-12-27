@@ -25,19 +25,11 @@ defmodule SenseWeb.WeeklyEmail do
   end
 
   def send_to(user_id) do
-    html =
-      %{summary: WeeklySummary.get(user_id)} |> content() |> Phoenix.HTML.Safe.to_iodata()
-
-    email =
-      Swoosh.Email.new(
-        from: {"Sense", Mailer.from_address()},
-        to: SignIn.user(user_id).email,
-        subject: "Your week in Sense"
-      )
-
-    with {:ok, _} <-
-           email |> Swoosh.Email.html_body(IO.iodata_to_binary(html)) |> Mailer.deliver(),
-         do: :ok
+    Mailer.deliver_html(
+      SignIn.user(user_id).email,
+      "Your week in Sense",
+      content(%{summary: WeeklySummary.get(user_id)})
+    )
   end
 
   attr :summary, :map, required: true

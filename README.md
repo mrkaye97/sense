@@ -70,7 +70,7 @@ I run Sense on a Raspberry Pi. `docker build -t sense .` builds an image that li
 - `APP_DOMAIN`, which is the domain you're serving it from, over HTTPS
 - `SECRET_KEY_BASE`, which also encrypts everyone's Plaid keys and access tokens. **If you change it, everyone will need to add their keys and connect their banks again.**
 
-To send the weekly emails, it also needs an SMTP server. Without these, everything else still works:
+To send the weekly emails and links to reset a forgotten password, it also needs an SMTP server. Without these, everything else still works:
 
 - `SMTP_HOST`, `SMTP_USERNAME`, and `SMTP_PASSWORD`. For Gmail, that's `smtp.gmail.com`, your address, and an app password
 - `SMTP_PORT`, if it isn't 587
@@ -96,7 +96,7 @@ Accounts, transactions, splits, and budgets all work, but a number of things don
 - Deleting a transaction that came from a bank
 - Single sign-on, and resetting or deleting your account
 
-The app stays signed in using tokens that aren't stored anywhere, which means there's no list of devices to sign out of. Changing someone's `password_digest` in the database signs them out of the app everywhere.
+The app stays signed in using tokens that aren't stored anywhere, which means there's no list of devices to sign out of. Changing your password in Settings signs you out of the app and of other browsers.
 
 ## License and credits
 

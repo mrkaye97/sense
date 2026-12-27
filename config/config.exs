@@ -17,7 +17,7 @@ config :sense, Sense.Repo,
 
 config :sense, Oban,
   repo: Sense.Repo,
-  queues: [sync: 1],
+  queues: [sync: 1, email: 1],
   plugins: [
     {Oban.Plugins.Pruner, max_age: 7 * 24 * 60 * 60},
     {Oban.Plugins.Lifeline, rescue_after: :timer.minutes(20)}

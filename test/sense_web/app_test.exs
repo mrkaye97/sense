@@ -219,6 +219,43 @@ defmodule SenseWeb.AppTest do
     end)
   end
 
+  test "a new password, from an emailed link or in Settings, signs out other sessions", %{
+    conn: conn
+  } do
+    sign_in = &post(conn, ~p"/sign-in", email: "person@example.com", password: &1)
+    old_session = sign_in.("correct password")
+    session_without_version = init_test_session(conn, user_id: get_session(old_session, :user_id))
+    assert {:ok, _page, _html} = live(session_without_version, ~p"/settings")
+
+    post(conn, ~p"/forgot-password", email: "nobody@example.com")
+    Oban.drain_queue(queue: :email)
+    assert_no_email_sent()
+
+    post(conn, ~p"/forgot-password", email: " Person@Example.com")
+    Oban.drain_queue(queue: :email)
+    assert_received {:email, %{to: [{_, "person@example.com"}], html_body: html}}
+    [_, token] = Regex.run(~r/reset-password\?token=([^"]+)/, html)
+
+    assert conn |> get("/reset-password?token=#{token}") |> html_response(200) =~ "Choose a new"
+    reset = &post(conn, ~p"/reset-password", token: token, password: &1)
+    assert "short" |> reset.() |> html_response(422) =~ "at least 12"
+    new_session = reset.("a brand new password")
+    assert {:ok, _page, _html} = live(new_session, ~p"/settings")
+    assert html_response(reset.("yet another password"), 404)
+
+    assert {:error, {:redirect, %{to: "/sign-in"}}} = live(old_session, ~p"/")
+    assert {:error, {:redirect, %{to: "/sign-in"}}} = live(session_without_version, ~p"/")
+    assert old_session |> get(~p"/transactions/export") |> redirected_to() == "/sign-in"
+    assert html_response(sign_in.("correct password"), 422)
+
+    change = &post(new_session, ~p"/settings/password", current_password: &1, password: &2)
+    {:ok, _page, html} = "wrong" |> change.("the third password") |> live(~p"/settings")
+    assert html =~ "current password is wrong"
+    changed = change.("a brand new password", "the third password")
+    assert {:ok, _page, _html} = live(changed, ~p"/settings")
+    assert {:error, {:redirect, _}} = live(new_session, ~p"/settings")
+  end
+
   test "a card's credits are compared with its fee for each membership year", %{
     conn: conn,
     card: card

@@ -1,7 +1,7 @@
 defmodule Sense.Invites do
   @moduledoc "Makes accounts, either from a link that works for one person or without one."
 
-  alias Sense.{Categories, Repo}
+  alias Sense.{Categories, Repo, SignIn}
 
   @days_valid 7
   @minimum_password_length 12
@@ -41,26 +41,24 @@ defmodule Sense.Invites do
   end
 
   defp create_account(email, password, get_timezone) do
-    email = email |> String.trim() |> String.downcase()
+    email = SignIn.normalize_email(email)
 
-    cond do
-      not String.match?(email, ~r/\A[^\s@]+@[^\s@]+\z/) ->
-        {:error, "Enter an email address."}
-
-      String.length(password) < @minimum_password_length ->
-        {:error, "Choose a password with at least #{@minimum_password_length} characters."}
-
-      true ->
-        password_digest = Bcrypt.hash_pwd_salt(password)
-
-        Repo.transact(fn ->
-          with {:ok, timezone} <- get_timezone.(),
-               {:ok, user} <- insert_user(email, password_digest, timezone) do
-            Categories.create_starting_categories(user.id)
-            {:ok, user}
-          end
-        end)
+    with :ok <- check_email(email),
+         {:ok, password_digest} <- SignIn.hash_password(password) do
+      Repo.transact(fn ->
+        with {:ok, timezone} <- get_timezone.(),
+             {:ok, user} <- insert_user(email, password_digest, timezone) do
+          Categories.create_starting_categories(user.id)
+          {:ok, user}
+        end
+      end)
     end
+  end
+
+  defp check_email(email) do
+    if String.match?(email, ~r/\A[^\s@]+@[^\s@]+\z/),
+      do: :ok,
+      else: {:error, "Enter an email address."}
   end
 
   defp use_up(id) do
@@ -91,7 +89,7 @@ defmodule Sense.Invites do
            insert into users (email, password_digest, timezone)
            values ($1, $2, $3)
            on conflict (email) do nothing
-           returning id
+           returning id, password_version
            """,
            [email, password_digest, timezone]
          ) do

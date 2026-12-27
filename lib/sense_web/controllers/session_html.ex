@@ -32,6 +32,9 @@ defmodule SenseWeb.SessionHTML do
         </label>
         <button class="button-primary w-full py-1.5">Sign in</button>
       </form>
+      <p :if={Sense.Mailer.from_address()} class="mt-4">
+        <a href={~p"/forgot-password"} class="accent-link">Forgot your password?</a>
+      </p>
       <p :if={Sense.Invites.signups_allowed?()} class="mt-4 text-muted">
         New here? <a href={~p"/sign-up"} class="accent-link">Create an account</a>
       </p>

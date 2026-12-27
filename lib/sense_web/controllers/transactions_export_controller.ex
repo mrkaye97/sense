@@ -9,10 +9,8 @@ defmodule SenseWeb.TransactionsExportController do
   @header ~w(Date Name Merchant Amount Category Account Notes Excluded)
 
   def show(conn, params) do
-    user_id = get_session(conn, :user_id)
-
-    if user_id && SignIn.user(user_id) do
-      transactions = Transactions.list(user_id, Filters.from_params(params), nil, 0)
+    if user = SignIn.user_in_session(get_session(conn)) do
+      transactions = Transactions.list(user.id, Filters.from_params(params), nil, 0)
 
       send_download(
         conn,
