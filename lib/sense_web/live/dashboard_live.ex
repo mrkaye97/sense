@@ -11,7 +11,8 @@ defmodule SenseWeb.DashboardLive do
     Spending,
     Today,
     TransactionEditing,
-    Transactions
+    Transactions,
+    TransactionWarnings
   }
 
   alias Sense.Transactions.Filters
@@ -62,6 +63,16 @@ defmodule SenseWeb.DashboardLive do
 
   def handle_event("edit_transaction", %{"id" => id}, socket) do
     {:noreply, assign(socket, editing_id: id)}
+  end
+
+  def handle_event("dismiss_warning", %{"id" => id, "kind" => kind}, socket) do
+    TransactionWarnings.dismiss(socket.assigns.user_id, id, kind)
+    {:noreply, load(socket)}
+  end
+
+  def handle_event("exclude_duplicate", %{"id" => id}, socket) do
+    {:ok, _} = TransactionEditing.update(socket.assigns.user_id, id, %{"excluded" => "true"})
+    {:noreply, load(socket)}
   end
 
   def handle_event("show_all_to_review", _params, socket) do
@@ -119,6 +130,7 @@ defmodule SenseWeb.DashboardLive do
         Spending.monthly_income_and_expenses(user_id, first_month_shown(range), range.until),
       categories: categories,
       categories_by_id: Map.new(categories, &{&1.id, &1}),
+      warnings: TransactionWarnings.list(user_id, today),
       to_review: Spending.list_transactions_to_review(user_id, range.from, range.until),
       recent:
         Transactions.list(
@@ -170,6 +182,7 @@ defmodule SenseWeb.DashboardLive do
           />
         </div>
         <div class="space-y-9">
+          <.warnings :if={@warnings != []} warnings={@warnings} />
           <.review
             :if={@to_review != []}
             transactions={
@@ -427,6 +440,57 @@ defmodule SenseWeb.DashboardLive do
     </thead>
     """
   end
+
+  attr :warnings, :list, required: true
+
+  defp warnings(assigns) do
+    ~H"""
+    <.section title="Worth checking">
+      <ul id="warnings">
+        <li :for={warning <- @warnings} class="clickable-row py-2">
+          <button
+            type="button"
+            phx-click="edit_transaction"
+            phx-value-id={warning.transaction.id}
+            title={warning.transaction.name}
+            class="row-link block max-w-full truncate"
+          >{warning.transaction.name}</button>
+          <div class="flex justify-between gap-3">
+            <p class="text-muted">{warning_text(warning)}</p>
+            <div class="relative z-1 flex shrink-0 gap-3">
+              <button
+                :if={warning.kind == "duplicate"}
+                type="button"
+                phx-click="exclude_duplicate"
+                phx-value-id={warning.transaction.id}
+                class="accent-link"
+              >Exclude one</button>
+              <button
+                type="button"
+                phx-click="dismiss_warning"
+                phx-value-id={warning.transaction.id}
+                phx-value-kind={warning.kind}
+                aria-label={"Dismiss the warning about #{warning.transaction.name}"}
+                class="button-link"
+              >Dismiss</button>
+            </div>
+          </div>
+        </li>
+      </ul>
+    </.section>
+    """
+  end
+
+  defp warning_text(%{kind: "duplicate", transaction: transaction}),
+    do: "#{money(transaction.amount)} appears twice, #{day(transaction.date)}"
+
+  defp warning_text(%{kind: "price_increase", transaction: transaction} = warning),
+    do: "Went up from #{money(warning.previous_amount)} to #{money(transaction.amount)}"
+
+  defp warning_text(%{kind: "missing", transaction: transaction}),
+    do: "Usually monthly, last paid #{day(transaction.date)}"
+
+  defp day(date), do: Calendar.strftime(date, "%b %-d")
 
   attr :transactions, :list, required: true, doc: "the ones on screen"
   attr :all, :list, required: true

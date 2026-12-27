@@ -303,6 +303,48 @@ defmodule SenseWeb.AppTest do
     assert has_element?(page, "#review", "Paycheck")
   end
 
+  test "the dashboard warns about charges that look wrong until they're dismissed or excluded", %{
+    conn: conn,
+    card: card
+  } do
+    for {name, amount, days_ago} <- [
+          {"Gym", 40, 133},
+          {"Gym", 40, 103},
+          {"Gym", 40, 72},
+          {"Gym", 40, 43},
+          # The bank changed how it writes this one, so it isn't missing.
+          {"Streaming", 15, 134},
+          {"Streaming", 15, 104},
+          {"Streaming", 15, 73},
+          {"Streaming", 15, 44},
+          {"STR*STREAMING.COM BILL", 15, 14},
+          {"Phone plan", 45, 95},
+          {"Phone plan", 45, 65},
+          {"Phone plan", 45, 34},
+          {"Phone plan", 65, 4},
+          {"Charity", 50, 2},
+          {"Charity", 50, 2}
+        ] do
+      insert_transaction(card, name, amount, "standard", nil, days_ago)
+    end
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/")
+
+    assert has_element?(page, "#warnings li", ~r/Gym.*Usually monthly/s)
+    assert has_element?(page, "#warnings li", ~r/Phone plan.*from \$45.00 to \$65.00/s)
+    assert has_element?(page, "#warnings li", ~r/Charity.*appears twice/s)
+    refute has_element?(page, "#warnings", "Streaming")
+
+    page |> element("#warnings button", "Exclude one") |> render_click()
+    page |> element("#warnings li:has([title='Gym']) button", "Dismiss") |> render_click()
+
+    {:ok, page, _html} = live(conn, ~p"/")
+    refute has_element?(page, "#warnings", "Charity")
+    refute has_element?(page, "#warnings", "Gym")
+    assert has_element?(page, "#warnings", "Phone plan")
+  end
+
   test "edits, imports and rules change transactions and the account's balance", %{
     conn: conn,
     card: card,
@@ -536,14 +578,14 @@ defmodule SenseWeb.AppTest do
     account.id
   end
 
-  defp insert_transaction(account_id, name, amount, kind, category_id) do
+  defp insert_transaction(account_id, name, amount, kind, category_id, days_ago \\ 0) do
     Repo.query!(
       """
       insert into transactions (account_id, user_id, name, amount, kind, category_id, date)
-      select id, user_id, $2, $3, $4, $5, (now() at time zone 'America/New_York')::date
+      select id, user_id, $2, $3, $4, $5, (now() at time zone 'America/New_York')::date - $6::int
       from accounts where id = $1
       """,
-      [account_id, name, amount, kind, category_id]
+      [account_id, name, amount, kind, category_id, days_ago]
     )
   end
 end
