@@ -28,7 +28,7 @@ defmodule Sense.TransactionWarnings do
 
     # A charge that's spread over the year is excluded, but its parts aren't charges.
     """
-    select t.id, t.date, t.amount, t.name, t.account_id,
+    select t.id, t.date, t.amount, t.name, t.short_name, t.account_id,
            coalesce(parent.name, c.name) as category_name
     from transactions t
     join accounts a on a.id = t.account_id

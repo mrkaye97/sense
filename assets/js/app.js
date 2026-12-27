@@ -30,7 +30,8 @@ document.body.addEventListener("phoenix.link.click", event => {
   if (confirmed.delete(element)) return
   event.preventDefault()
   confirmDialog.querySelector("p").textContent = question
-  confirmDialog.querySelector("[value=yes]").textContent = element.textContent.trim()
+  confirmDialog.querySelector("[value=yes]").textContent =
+    element.dataset.confirmButton || element.textContent.trim()
   confirmDialog.returnValue = ""
   confirmDialog.onclose = () => {
     if (confirmDialog.returnValue !== "yes" || !element.isConnected) return

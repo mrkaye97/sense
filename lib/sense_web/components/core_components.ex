@@ -154,6 +154,7 @@ defmodule SenseWeb.CoreComponents do
             type="button"
             phx-click="close"
             phx-target={@target}
+            data-close
             aria-label="Close"
             class="button-link -mt-1 -mr-2 size-8 shrink-0 text-xl"
           >×</button>
@@ -164,7 +165,19 @@ defmodule SenseWeb.CoreComponents do
         export default {
           mounted() {
             this.opener = document.activeElement
-            const close = () => this.pushEventTo(this.el, "close", {})
+            let hasUnsavedChanges = false
+            this.el.addEventListener("input", event => {
+              if (event.target.type !== "search") hasUnsavedChanges = true
+            })
+            this.el.addEventListener("submit", () => hasUnsavedChanges = false)
+            const close = () => {
+              const button = this.el.querySelector("[data-close]")
+              if (hasUnsavedChanges) {
+                button.dataset.confirm = "Discard your changes?"
+                button.dataset.confirmButton = "Discard"
+              }
+              button.click()
+            }
             this.el.addEventListener("cancel", event => {
               event.preventDefault()
               close()
@@ -283,7 +296,7 @@ defmodule SenseWeb.CoreComponents do
                 phx-click="edit_transaction"
                 phx-value-id={entry.id}
                 class="row-link truncate"
-              >{entry.name}</button>
+              >{entry.short_name}</button>
               <span :if={entry.type != "Transaction"} class="truncate">{entry.name}</span>
               <span :for={note <- entry_notes(entry)} class="shrink-0 text-xs text-muted">{note}</span>
             </div>
@@ -390,7 +403,12 @@ defmodule SenseWeb.CoreComponents do
       end
 
     Enum.reject(
-      [kind, entry.pending && "pending", entry.excluded && "excluded"],
+      [
+        kind,
+        entry.repaid_purchase_id && "repayment",
+        entry.pending && "pending",
+        entry.excluded && "excluded"
+      ],
       &(&1 in [nil, false])
     )
   end

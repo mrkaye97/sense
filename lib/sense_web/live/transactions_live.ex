@@ -28,6 +28,14 @@ defmodule SenseWeb.TransactionsLive do
      |> load_transactions()}
   end
 
+  defp rename(name), do: if(String.trim(name) == "", do: %{}, else: %{"name" => name})
+
+  defp reports_change("exclude"), do: %{"excluded" => "true"}
+  defp reports_change("include"), do: %{"excluded" => "false"}
+  defp reports_change("one_time"), do: %{"one_time" => "true"}
+  defp reports_change("not_one_time"), do: %{"one_time" => "false"}
+  defp reports_change(_), do: %{}
+
   defp load_transactions(socket) do
     %{user_id: user_id, filters: filters, page: page} = socket.assigns
     transactions = Transactions.list(user_id, filters, @page_size + 1, (page - 1) * @page_size)
@@ -65,10 +73,21 @@ defmodule SenseWeb.TransactionsLive do
     {:noreply, assign(socket, selected_ids: MapSet.new())}
   end
 
-  def handle_event("set_category", %{"category_id" => category_id}, socket) do
-    category_id = if category_id != "uncategorized", do: category_id
-    %{user_id: user_id, selected_ids: selected_ids} = socket.assigns
-    TransactionEditing.set_category(user_id, MapSet.to_list(selected_ids), category_id)
+  def handle_event("change_selected", params, socket) do
+    user_id = socket.assigns.user_id
+    ids = MapSet.to_list(socket.assigns.selected_ids)
+
+    case params["category_id"] do
+      "" -> :ok
+      "uncategorized" -> TransactionEditing.set_category(user_id, ids, nil)
+      category_id -> TransactionEditing.set_category(user_id, ids, category_id)
+    end
+
+    changes = Map.merge(rename(params["name"]), reports_change(params["reports"]))
+
+    if changes != %{},
+      do: Enum.each(ids, &({:ok, _} = TransactionEditing.update(user_id, &1, changes)))
+
     {:noreply, socket |> assign(selected_ids: MapSet.new()) |> load_transactions()}
   end
 
@@ -92,7 +111,7 @@ defmodule SenseWeb.TransactionsLive do
           type="search"
           name="search"
           value={@filters.search}
-          placeholder="Search name or note"
+          placeholder="Name, note or amount"
           aria-label="Search"
           phx-debounce="200"
           class="field w-48"
@@ -131,6 +150,23 @@ defmodule SenseWeb.TransactionsLive do
           aria-label="To"
           class={["field", @filters.to == nil && "text-muted"]}
         />
+        <div class="flex gap-2">
+          <input
+            :for={
+              {name, value, label} <- [
+                {"smallest_amount", @filters.smallest_amount, "Min $"},
+                {"largest_amount", @filters.largest_amount, "Max $"}
+              ]
+            }
+            name={name}
+            value={value}
+            placeholder={label}
+            aria-label={label}
+            inputmode="decimal"
+            phx-debounce="200"
+            class="field w-20"
+          />
+        </div>
         <.filter_select
           name="sort"
           label="Newest first"
@@ -155,17 +191,31 @@ defmodule SenseWeb.TransactionsLive do
           patch={transactions_path(%Filters{sort: @filters.sort})}
           class="accent-link"
         >Clear filters</.link>
+        <a
+          :if={@totals.count > 0}
+          href={~p"/transactions/export?#{Filters.to_params(@filters)}"}
+          download
+          class="accent-link"
+        >Export CSV</a>
         <form
           :if={MapSet.size(@selected_ids) > 0}
           id="selected-transactions"
-          phx-submit="set_category"
-          class="ml-auto flex items-center gap-2"
+          phx-submit="change_selected"
+          class="flex flex-wrap items-center gap-2 lg:ml-auto"
         >
           <span class="whitespace-nowrap">{MapSet.size(@selected_ids)} selected</span>
-          <select name="category_id" aria-label="New category" required class="field w-44">
+          <select name="category_id" aria-label="New category" class="field w-40">
             <option value="">Set category…</option>
             <option value="uncategorized">Uncategorized</option>
             <option :for={category <- @categories} value={category.id}>{category.full_name}</option>
+          </select>
+          <input name="name" aria-label="New name" placeholder="Rename to…" class="field w-36" />
+          <select name="reports" aria-label="Reports" class="field w-40">
+            <option value="">Reports…</option>
+            <option value="exclude">Exclude</option>
+            <option value="include">Include</option>
+            <option value="one_time">One-time</option>
+            <option value="not_one_time">Not one-time</option>
           </select>
           <button class="button">Apply</button>
           <button type="button" phx-click="clear_selection" class="button-link">Clear</button>

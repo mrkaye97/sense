@@ -94,19 +94,27 @@ defmodule Sense.Accounts do
     )
   end
 
-  @doc "Transactions, trades and valuations, newest first."
+  @doc """
+  Transactions, trades and valuations, newest first. Leaves out the balances a bank
+  reported on earlier days, and money moved in or out of a brokerage's cash.
+  """
   def list_entries(account_id, limit, offset) do
     Repo.rows!(
       """
       with entries as (
-        select id, date, name, amount, excluded, 'Transaction' as type, category_id, kind, pending, created_at
+        select t.id, t.date, t.name, t.short_name, t.amount, t.excluded, 'Transaction' as type,
+               case when purchase.id is null then t.category_id else purchase.category_id end
+                 as category_id,
+               t.kind, t.pending, t.repaid_purchase_id, t.created_at
         from transactions t
-        where account_id = $1
+        left join transactions purchase on purchase.id = t.repaid_purchase_id
+        where t.account_id = $1
           and not exists (select 1 from transactions part where part.split_from_id = t.id)
         union all
-        select id, date, name, amount, false, 'Trade', null, null, false, created_at
+        select id, date, name, null, amount, false, 'Trade', null, null, false, null, created_at
         from trades
         where account_id = $1
+          and name not ilike '%core account%'
         union all
         select null, v.date,
                case
@@ -117,13 +125,14 @@ defmodule Sense.Accounts do
                  when a.type = 'Investment' then 'Manual value update'
                  else 'Manual balance update'
                end,
-               v.balance, false, 'Valuation', null, null, false, v.created_at
+               null, v.balance, false, 'Valuation', null, null, false, null, v.created_at
         from valuations v
         join accounts a on a.id = v.account_id
         where a.id = $1
+          and not (v.kind = 'reconciliation' and a.plaid_id is not null)
       )
-      select e.id, e.date, e.name, e.amount, e.excluded, e.type,
-             c.name as category_name, c.color as category_color, e.kind, e.pending
+      select e.id, e.date, e.name, e.short_name, e.amount, e.excluded, e.type,
+             c.name as category_name, c.color as category_color, e.kind, e.pending, e.repaid_purchase_id
       from entries e
       left join categories c on c.id = e.category_id
       order by e.date desc, (e.type = 'Valuation') desc, e.created_at desc, e.id desc

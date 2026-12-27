@@ -3,10 +3,11 @@ defmodule SenseWeb.AccountLive do
 
   import SenseWeb.LineChart
 
-  alias Sense.{Accounts, BalanceHistory, Categories, Today}
+  alias Sense.{Accounts, BalanceHistory, CardCredits, Categories, Today}
   alias SenseWeb.{ManualAccountModal, PageNumber, Period, TransactionModal}
 
   @page_size 100
+  @membership_years 3
 
   def mount(_params, _session, socket) do
     {:ok,
@@ -66,6 +67,10 @@ defmodule SenseWeb.AccountLive do
           history:
             BalanceHistory.account_balance(id, Period.first_date(period, user_id, today), today),
           holdings: Accounts.current_holdings([id]),
+          card_credits:
+            if(account.type == "CreditCard",
+              do: CardCredits.by_membership_year(id, @membership_years)
+            ),
           entries: Enum.take(entries, @page_size),
           has_next_page: length(entries) > @page_size
         )
@@ -143,6 +148,11 @@ defmodule SenseWeb.AccountLive do
         </table>
       </.section>
 
+      <.credits_and_annual_fee
+        :if={@card_credits && @card_credits.years != []}
+        card_credits={@card_credits}
+      />
+
       <.section title="Activity" class="mt-9">
         <.entries_table entries={@entries} />
         <.page_links
@@ -169,4 +179,68 @@ defmodule SenseWeb.AccountLive do
     </Layouts.app>
     """
   end
+
+  attr :card_credits, :map, required: true
+
+  defp credits_and_annual_fee(assigns) do
+    ~H"""
+    <.section title="Credits and annual fee" class="mt-9">
+      <div class="overflow-x-auto">
+        <table id="card-credits" class="w-full">
+          <thead>
+            <tr class="text-muted">
+              <th class="pb-1 text-left font-normal">Credit</th>
+              <th
+                :for={year <- @card_credits.years}
+                class="pb-1 pl-4 text-right align-bottom font-normal sm:whitespace-nowrap"
+              >
+                {membership_year_label(year)}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr :for={credit <- @card_credits.credits}>
+              <td class="py-1.5">{credit.name}</td>
+              <td :for={amount <- credit.amounts} class="py-1.5 pl-4 text-right">
+                {if Decimal.positive?(amount), do: money(amount), else: "–"}
+              </td>
+            </tr>
+          </tbody>
+          <tfoot>
+            <tr class="border-t border-line">
+              <td class="py-1.5">All credits</td>
+              <td :for={total <- @card_credits.totals} class="py-1.5 pl-4 text-right">
+                {money(total)}
+              </td>
+            </tr>
+            <tr>
+              <td class="py-1.5">Annual fee</td>
+              <td :for={year <- @card_credits.years} class="py-1.5 pl-4 text-right">
+                {signed_money(Decimal.negate(year.fee))}
+              </td>
+            </tr>
+            <tr>
+              <td class="py-1.5">Credits minus fee</td>
+              <td
+                :for={{year, total} <- Enum.zip(@card_credits.years, @card_credits.totals)}
+                class="py-1.5 pl-4 text-right"
+              >
+                {total |> Decimal.sub(year.fee) |> signed_money()}
+              </td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <p class="mt-3 text-xs text-muted">
+        Counts money back whose name says credit, reimbursement or reward. Rename a transaction to add it or leave it out.
+      </p>
+    </.section>
+    """
+  end
+
+  defp membership_year_label(%{next_fee_date: nil, from: from}),
+    do: "Since #{Calendar.strftime(from, "%b %Y")}"
+
+  defp membership_year_label(%{next_fee_date: next_fee_date, from: from}),
+    do: "#{Calendar.strftime(from, "%b %Y")} – #{Calendar.strftime(next_fee_date, "%b %Y")}"
 end

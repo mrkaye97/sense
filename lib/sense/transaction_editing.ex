@@ -18,9 +18,9 @@ defmodule Sense.TransactionEditing do
   defp find(user_id, transaction_id) do
     """
     select t.id, t.account_id, a.name as account_name, a.type as account_type,
-           t.name, t.date, t.amount, nullif(trim(t.notes), '') as notes, t.excluded, t.split_from_id,
+           t.name, t.date, t.amount, t.repaid_purchase_id, nullif(trim(t.notes), '') as notes, t.excluded, t.split_from_id,
            t.category_id, c.name as category_name, c.color as category_color,
-           t.merchant_name, t.kind, t.created_at, t.updated_at,
+           t.merchant_name, t.short_name, t.kind, t.created_at, t.updated_at,
            t.external_id is not null as from_bank, t.pending,
            exists (select 1 from transactions part where part.split_from_id = t.id) as split
     from transactions t
@@ -39,8 +39,12 @@ defmodule Sense.TransactionEditing do
            transfer?(transaction))
   end
 
-  # The incoming side of a transfer has no category, so budgets count it once.
-  def category_editable?(transaction), do: transaction.kind not in ~w(funds_movement cc_payment)
+  # The incoming side of a transfer has no category, so budgets count it once. A
+  # repayment has the category of its purchase.
+  def category_editable?(transaction) do
+    transaction.kind not in ~w(funds_movement cc_payment) and
+      transaction.repaid_purchase_id == nil
+  end
 
   def deletable?(transaction) do
     not (transaction.from_bank or transaction.split_from_id != nil or transfer?(transaction))
@@ -159,6 +163,7 @@ defmodule Sense.TransactionEditing do
           and ($2::uuid is null
                or exists (select 1 from categories c where c.id = $2 and c.user_id = t.user_id))
           and t.kind not in ('funds_movement', 'cc_payment')
+          and t.repaid_purchase_id is null
           and (t.category_id is distinct from $2
                or 'category_id' <> all(t.edited_fields))
         """,

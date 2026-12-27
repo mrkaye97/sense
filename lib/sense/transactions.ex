@@ -4,9 +4,20 @@ defmodule Sense.Transactions do
   defmodule Filters do
     @moduledoc """
     A nil field doesn't filter. Without a sort, the newest come first. `category_id`
-    can also be a list, to find transactions in any of them.
+    can also be a list, to find transactions in any of them. The smallest and largest
+    amounts apply whether money went in or out.
     """
-    defstruct [:search, :account_id, :category_id, :type, :from, :to, :sort]
+    defstruct [
+      :search,
+      :account_id,
+      :category_id,
+      :type,
+      :from,
+      :to,
+      :smallest_amount,
+      :largest_amount,
+      :sort
+    ]
 
     @types ~w(expense income transfer)
     @sorts ~w(date_asc amount_desc amount_asc name_asc name_desc)
@@ -19,6 +30,8 @@ defmodule Sense.Transactions do
         type: if(params["type"] in @types, do: params["type"]),
         from: date(params["from"]),
         to: date(params["to"]),
+        smallest_amount: amount(params["smallest_amount"]),
+        largest_amount: amount(params["largest_amount"]),
         sort: if(params["sort"] in @sorts, do: params["sort"])
       }
     end
@@ -46,18 +59,29 @@ defmodule Sense.Transactions do
     end
 
     defp date(_), do: nil
+
+    def amount(value) do
+      case Sense.TransactionEditing.parse_amount(value) do
+        {:ok, amount} -> Decimal.abs(amount)
+        {:error, _} -> nil
+      end
+    end
   end
 
   @matching_transactions """
   from transactions t
   join accounts a on a.id = t.account_id
-  left join categories c on c.id = t.category_id
+  left join transactions purchase on purchase.id = t.repaid_purchase_id
+  left join categories c
+    on c.id = case when purchase.id is null then t.category_id else purchase.category_id end
   where t.user_id = $7
     and a.disabled_at is null
     and not exists (select 1 from transactions part where part.split_from_id = t.id)
     and ($1::text is null
          or position(lower($1) in lower(t.name)) > 0
-         or position(lower($1) in lower(t.notes)) > 0)
+         or position(lower($1) in lower(t.notes)) > 0
+         or position(lower($1) in lower(t.merchant_name)) > 0
+         or $8::numeric in (abs(t.amount), trunc(abs(t.amount))))
     and ($2::text is null or a.id::text = $2)
     and ($3::text[] is null
          or c.id::text = any($3)
@@ -67,18 +91,21 @@ defmodule Sense.Transactions do
     and ($4::text is null or t.flow::text = $4)
     and ($5::date is null or t.date >= $5)
     and ($6::date is null or t.date <= $6)
+    and ($9::numeric is null or abs(t.amount) >= $9)
+    and ($10::numeric is null or abs(t.amount) <= $10)
   """
 
+  @doc "A nil limit lists all of them."
   def list(user_id, %Filters{} = filters, limit, offset) do
     Repo.rows!(
       """
       select t.id, t.date, t.name, t.amount, t.excluded, 'Transaction' as type,
              a.id as account_id, a.name as account_name, a.type as account_type,
-             t.category_id, c.name as category_name, c.color as category_color,
-             t.merchant_name, nullif(trim(t.notes), '') as notes, t.kind, t.pending, t.created_at, t.updated_at
+             c.id as category_id, c.name as category_name, c.color as category_color,
+             t.short_name, t.merchant_name, nullif(trim(t.notes), '') as notes, t.kind, t.repaid_purchase_id, t.pending, t.created_at, t.updated_at
       #{@matching_transactions}
       order by #{order_sql(filters.sort)}
-      limit $8 offset $9
+      limit $11 offset $12
       """,
       sql_params(user_id, filters) ++ [limit, offset]
     )
@@ -118,7 +145,7 @@ defmodule Sense.Transactions do
     """
     not t.excluded
     and t.flow <> 'transfer'
-    and (t.date <= $8 or $6::date is not null or $5::date > $8)
+    and (t.date <= $11 or $6::date is not null or $5::date > $11)
     and #{Sense.Accounts.not_retirement_or_health_account_sql()}
     """
   end
@@ -143,7 +170,10 @@ defmodule Sense.Transactions do
       filters.type,
       filters.from,
       filters.to,
-      user_id
+      user_id,
+      Filters.amount(filters.search),
+      filters.smallest_amount,
+      filters.largest_amount
     ]
   end
 end

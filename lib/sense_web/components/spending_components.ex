@@ -144,8 +144,48 @@ defmodule SenseWeb.SpendingComponents do
   end
 
   defp spending_points(days) do
-    for %{date: date, total: total} <- Sense.Spending.without_decreases(days),
+    for %{date: date, total: total} <- days,
         do: %{label: short_date(date), value: total, text: money(total)}
+  end
+
+  attr :merchants, :list, required: true
+  attr :range, DateRange, required: true
+  attr :category_id, :string, default: nil
+
+  def top_merchants(assigns) do
+    ~H"""
+    <.section title="Top merchants">
+      <p :if={@merchants == []} class="text-muted">No spending in these dates.</p>
+      <ul id="top-merchants">
+        <li
+          :for={merchant <- @merchants}
+          class="clickable-row flex items-baseline justify-between gap-3 py-1.5"
+        >
+          <.link
+            navigate={merchant_path(merchant.name, @range, @category_id)}
+            title={merchant.name}
+            class="row-link truncate"
+          >{merchant.name}</.link>
+          <span class="shrink-0">
+            <span :if={merchant.transaction_count > 1} class="mr-2 text-xs text-muted">{merchant.transaction_count}×</span>{money(
+              merchant.total
+            )}
+          </span>
+        </li>
+      </ul>
+    </.section>
+    """
+  end
+
+  defp merchant_path(name, range, category_id) do
+    filters = %Filters{
+      search: name,
+      category_id: category_id,
+      from: range.from,
+      to: range.until
+    }
+
+    ~p"/transactions?#{Filters.to_params(filters)}"
   end
 
   attr :transaction, :map, required: true
@@ -160,7 +200,7 @@ defmodule SenseWeb.SpendingComponents do
           phx-value-id={@transaction.id}
           title={@transaction.name}
           class="row-link block max-w-full truncate"
-        >{@transaction.name}</button>
+        >{@transaction.short_name}</button>
         <p class="truncate text-xs text-muted">
           {Calendar.strftime(@transaction.date, "%b %-d")} · {@transaction.account_name}<span :if={
             @transaction[:pending]
@@ -205,7 +245,7 @@ defmodule SenseWeb.SpendingComponents do
       </.figure>
       <.figure
         label="Difference"
-        value={"#{money(@difference)} #{if @is_less, do: "less", else: "more"}"}
+        value={difference_text(@difference, @is_less)}
         class={@is_better && "text-positive"}
       >
         <span :if={Decimal.positive?(@previous_total)}>
@@ -215,6 +255,10 @@ defmodule SenseWeb.SpendingComponents do
     </dl>
     """
   end
+
+  defp difference_text(%Decimal{coef: 0}, _is_less), do: "Same"
+  defp difference_text(difference, true), do: "#{money(difference)} less"
+  defp difference_text(difference, false), do: "#{money(difference)} more"
 
   attr :months, :list, required: true
 

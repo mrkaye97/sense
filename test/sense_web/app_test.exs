@@ -77,6 +77,11 @@ defmodule SenseWeb.AppTest do
     assert_patch(transactions, ~p"/transactions?search=SHOP")
     assert render(transactions) =~ "2 transactions · $30.00 in · $80.00 out"
 
+    exported = conn |> get(~p"/transactions/export?smallest_amount=30&largest_amount=80")
+    assert [_header, _, _] = exported |> response(200) |> String.split("\n", trim: true)
+    assert response(exported, 200) =~ ",Corner shop,,-80,Groceries,Card,,no"
+    assert build_conn() |> get(~p"/transactions/export") |> redirected_to() == "/sign-in"
+
     {:ok, _account, html} = live(conn, ~p"/accounts/#{checking}")
     assert html =~ "Paycheck"
     refute html =~ "Corner shop"
@@ -123,6 +128,93 @@ defmodule SenseWeb.AppTest do
     assert has_element?(page, "button", "Corner shop")
     refute has_element?(page, "button", "Card payment")
     refute has_element?(page, "button", "Paycheck")
+  end
+
+  test "merchants are shown without the bank's text, add up, and lead to their transactions", %{
+    conn: conn,
+    card: card,
+    groceries: groceries
+  } do
+    for {name, amount} <- [
+          {"Farm Stand - SQ *FARM 01", 20},
+          {"Farm Stand - FARM.COM", 15},
+          {"KIOSK 7", 5}
+        ],
+        do: insert_transaction(card, name, amount, "standard", groceries)
+
+    Repo.query!("update transactions set merchant_name = 'Farm Stand' where name like 'Farm%'")
+
+    [%{id: user_id}] = Repo.rows!("select id from users")
+
+    {:ok, _} =
+      Rules.save(user_id, %{
+        id: nil,
+        name: nil,
+        position: 1,
+        groups: [[%{type: "transaction_name", operator: "like", value: "KIOSK"}]],
+        actions: %{set_merchant_name: "Farm Stand"}
+      })
+
+    Rules.run(user_id)
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+
+    {:ok, page, _html} = live(conn, ~p"/spending?by=month")
+    assert page |> element("#top-merchants li", "Farm Stand") |> render() =~ "$40.00"
+
+    {:ok, transactions, _html} =
+      page |> element("#top-merchants a", "Farm Stand") |> render_click() |> follow_redirect(conn)
+
+    assert render(transactions) =~ "3 transactions · $0.00 in · $40.00 out"
+    refute has_element?(transactions, "td button", "KIOSK")
+    refute has_element?(transactions, "td button", "FARM.COM")
+  end
+
+  test "a repayment lowers spending on the date and in the category of the purchase it's linked to",
+       %{conn: conn, card: card, checking: checking, groceries: groceries} do
+    insert_transaction(card, "Big dinner", 100, "standard", groceries, 60)
+    insert_transaction(checking, "Venmo", -80, "standard", nil)
+
+    [%{day: day}] =
+      Repo.rows!("select date::text as day from transactions where name = 'Big dinner'")
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/transactions?search=Venmo")
+    page |> element("td button", "Venmo") |> render_click()
+    page |> element("button", "Link to a purchase") |> render_click()
+    page |> form("#purchase-search", %{search: "dinner"}) |> render_change()
+    page |> element("#possible-purchases button") |> render_click()
+    assert has_element?(page, "#transaction-modal", "Pays back")
+    assert has_element?(page, "tr", "Groceries")
+
+    {:ok, category, _html} =
+      live(conn, ~p"/categories/#{groceries}?by=month&from=#{day}")
+
+    assert has_element?(category, "#comparison", "$20.00")
+
+    {:ok, income, _html} = live(conn, ~p"/income?by=month")
+    refute has_element?(income, "td", "Venmo")
+  end
+
+  test "a card's credits are compared with its fee for each membership year", %{
+    conn: conn,
+    card: card
+  } do
+    for {name, amount, days_ago} <- [
+          {"MEMBERSHIP FEE", 95, 400},
+          {"Hotel Credit", -60, 390},
+          {"HOTEL CREDIT", -50, 380},
+          {"RENEWAL MEMBERSHIP FEE", 95, 35},
+          {"Uber - Hotel Credit", -10, 35},
+          {"Jacket returned", -500, 20}
+        ],
+        do: insert_transaction(card, name, amount, "standard", nil, days_ago)
+
+    conn = post(conn, ~p"/sign-in", email: "person@example.com", password: "correct password")
+    {:ok, page, _html} = live(conn, ~p"/accounts/#{card}")
+
+    assert page |> element("#card-credits tbody") |> render() =~ ~r/\$110\.00.*\$10\.00/s
+    assert page |> element("#card-credits tfoot") |> render() =~ ~r/\+\$15\.00.*−\$85\.00/s
+    refute has_element?(page, "#card-credits", "$500.00")
   end
 
   test "income leaves out refunds and is listed by source", %{conn: conn, checking: checking} do

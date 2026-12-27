@@ -4,6 +4,10 @@ defmodule SenseWeb.SignUpController do
   alias Sense.Invites
   alias SenseWeb.SessionController
 
+  plug :put_page_title
+
+  defp put_page_title(conn, _options), do: assign(conn, :page_title, "Create an account")
+
   def new(conn, %{"invite_id" => id}) do
     if Invites.valid?(id) do
       render(conn, :new, action: ~p"/sign-up/#{id}", email: "", error: nil)

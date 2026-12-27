@@ -1,14 +1,14 @@
 defmodule SenseWeb.SessionController do
   use SenseWeb, :controller
 
-  def new(conn, _params), do: render(conn, :new, email: "", error: nil)
+  def new(conn, _params), do: render(conn, :new, page_title: "Sign in", email: "", error: nil)
 
   def create(conn, %{"email" => email, "password" => password}) do
     case Sense.SignIn.user_with_email_and_password(email, password) do
       nil ->
         conn
         |> put_status(:unprocessable_entity)
-        |> render(:new, email: email, error: "Invalid email or password.")
+        |> render(:new, page_title: "Sign in", email: email, error: "Invalid email or password.")
 
       user ->
         start_session(conn, user)

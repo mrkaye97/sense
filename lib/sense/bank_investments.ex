@@ -5,31 +5,56 @@ defmodule Sense.BankInvestments do
 
   import Sense.BankTransactions, only: [decimal: 1]
 
+  require Logger
+
   @cash_types ~w(cash fee transfer contribution withdrawal)
   @brokerage_cash "CUR:USD"
   @zero Decimal.new(0)
 
-  @doc "Returns the account's cash and the date its balance is from."
-  def store(_account, _bank_account, nil, today), do: %{cash: nil, date: today}
+  @doc """
+  Returns the account's balance, its cash, and the date they're from. The balance that
+  banks report next to the holdings can be days older than them, so it only counts when
+  they don't report the cash itself.
+  """
+  def store(_account, reported_balance, nil, today),
+    do: %{balance: reported_balance, cash: nil, date: today}
 
-  def store(account, bank_account, investments, today) do
+  def store(account, reported_balance, investments, today) do
     securities = resolve_securities(investments)
     store_transactions(account, investments.transactions, securities)
 
     date = report_date(investments.holdings, today)
 
-    holdings =
-      Enum.reject(
+    {cash_holdings, holdings} =
+      Enum.split_with(
         investments.holdings,
-        &(ticker(investments, &1["security_id"]) == @brokerage_cash)
+        &brokerage_cash?(investments.securities[&1["security_id"]])
       )
 
     store_holdings(account, holdings, securities, date)
 
-    balances = bank_account["balances"]
-    total = decimal(balances["current"] || balances["available"])
-    %{cash: total && Decimal.sub(total, sum(Enum.map(holdings, &value/1))), date: date}
+    holdings_value = sum(Enum.map(holdings, &value/1))
+    reported_cash = sum(Enum.map(cash_holdings, &value/1))
+    total = decimal(reported_balance)
+
+    # Temporary, to see what each bank sends.
+    Logger.info(
+      "Investment report #{inspect(%{account: account.id, date: date, balance: total, holdings: holdings_value, cash: cash_holdings != [] && reported_cash, without_ticker: for(h <- investments.holdings, s = investments.securities[h["security_id"]], s["ticker_symbol"] in [nil, ""], do: {s["name"], s["type"], value(h)})})}"
+    )
+
+    case {cash_holdings, total} do
+      {[], nil} -> %{balance: nil, cash: nil, date: date}
+      {[], total} -> %{balance: total, cash: Decimal.sub(total, holdings_value), date: date}
+      _ -> %{balance: Decimal.add(holdings_value, reported_cash), cash: reported_cash, date: date}
+    end
   end
+
+  defp brokerage_cash?(%{"ticker_symbol" => @brokerage_cash}), do: true
+
+  defp brokerage_cash?(%{"type" => "cash"} = security),
+    do: security["ticker_symbol"] in [nil, "", "USD"]
+
+  defp brokerage_cash?(_security), do: false
 
   # The newest date the bank has a price for. Banks send it a day or more late.
   defp report_date(holdings, today) do
@@ -46,13 +71,11 @@ defmodule Sense.BankInvestments do
     ids = Enum.map(investments.holdings ++ investments.transactions, & &1["security_id"])
 
     for id <- Enum.uniq(ids),
+        not brokerage_cash?(investments.securities[id]),
         security = security(investments, id),
-        security["ticker_symbol"] != @brokerage_cash,
         into: %{},
         do: {id, find_or_create_security(security)}
   end
-
-  defp ticker(investments, id), do: security(investments, id)["ticker_symbol"]
 
   defp security(investments, id) do
     case investments.securities[id] do
@@ -64,9 +87,15 @@ defmodule Sense.BankInvestments do
           if id != nil and security["proxy_security_id"] == id and
                security["ticker_symbol"] not in [nil, ""],
              do: security
-        end)
+        end) || named_security(investments.securities[id])
     end
   end
+
+  # Bonds and certificates of deposit often have no ticker, so their name takes its place.
+  defp named_security(%{"name" => name} = security) when name not in [nil, ""],
+    do: Map.put(security, "ticker_symbol", name)
+
+  defp named_security(_security), do: nil
 
   # Banks don't always name the same exchange for a security, so only the ticker counts.
   defp find_or_create_security(security) do

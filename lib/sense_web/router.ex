@@ -79,6 +79,7 @@ defmodule SenseWeb.Router do
     post "/sign-in", SessionController, :create
     delete "/sign-out", SessionController, :delete
     get "/sessions/new", SessionController, :redirect_from_sure_address
+    get "/transactions/export", TransactionsExportController, :show
     get "/sign-up", SignUpController, :new
     post "/sign-up", SignUpController, :create
     get "/sign-up/:invite_id", SignUpController, :new

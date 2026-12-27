@@ -38,6 +38,7 @@ defmodule Sense.Rules do
   @actions [
     :set_category_id,
     :set_name,
+    :set_merchant_name,
     :set_investment_activity_label,
     :exclude,
     :spread_over_year
@@ -55,10 +56,11 @@ defmodule Sense.Rules do
     for rule <-
           Repo.rows!(
             """
-            select id, name, active, position, conditions as groups, #{Enum.join(@actions, ", ")}
+            select id, name, active, conditions as groups, #{Enum.join(@actions, ", ")},
+                   row_number() over (order by position, created_at, id) as position
             from rules
             where user_id = $1
-            order by position, created_at, id
+            order by position
             """,
             [user_id]
           ) do
@@ -88,12 +90,13 @@ defmodule Sense.Rules do
             """
             insert into rules (
               id, user_id, name, active, position, conditions, set_category_id, set_name,
-              set_investment_activity_label, exclude, spread_over_year
+              set_merchant_name, set_investment_activity_label, exclude, spread_over_year
             )
-            values (coalesce($1, gen_random_uuid()), $2, $3, true, 0, $4, $5, $6, $7, $8, $9)
+            values (coalesce($1, gen_random_uuid()), $2, $3, true, 0, $4, $5, $6, $7, $8, $9, $10)
             on conflict (id) do update
             set name = excluded.name, conditions = excluded.conditions,
                 set_category_id = excluded.set_category_id, set_name = excluded.set_name,
+                set_merchant_name = excluded.set_merchant_name,
                 set_investment_activity_label = excluded.set_investment_activity_label,
                 exclude = excluded.exclude, spread_over_year = excluded.spread_over_year,
                 updated_at = now()
@@ -106,6 +109,7 @@ defmodule Sense.Rules do
               rule.groups,
               rule.actions[:set_category_id],
               rule.actions[:set_name],
+              rule.actions[:set_merchant_name],
               rule.actions[:set_investment_activity_label],
               Map.has_key?(rule.actions, :exclude),
               Map.has_key?(rule.actions, :spread_over_year)
@@ -312,6 +316,7 @@ defmodule Sense.Rules do
 
   defp field(:set_category_id), do: "category_id"
   defp field(:set_name), do: "name"
+  defp field(:set_merchant_name), do: "merchant_name"
   defp field(:exclude), do: "excluded"
   defp field(:set_investment_activity_label), do: "investment_activity_label"
 
@@ -342,6 +347,15 @@ defmodule Sense.Rules do
         "text",
         "rule",
         Enum.map(ids, &{&1, name})
+      )
+
+  defp apply_action(_user_id, :set_merchant_name, merchant_name, ids),
+    do:
+      AutomaticFieldChanges.set_field(
+        "merchant_name",
+        "text",
+        "rule",
+        Enum.map(ids, &{&1, merchant_name})
       )
 
   defp apply_action(_user_id, :exclude, _, ids),

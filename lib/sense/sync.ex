@@ -12,6 +12,7 @@ defmodule Sense.Sync do
   alias Sense.{
     AccountHistory,
     Banks,
+    Budgets,
     ManualAccounts,
     MarketPrices,
     Repo,
@@ -78,6 +79,11 @@ defmodule Sense.Sync do
     Enum.each(users, &AccountHistory.bring_all_up_to_date(&1.id, &1.today))
     {:ok, _} = Transfers.link_matching()
     Enum.each(users, &Rules.run_on_changed_transactions(&1.id))
+
+    for %{id: id, today: today} <- users,
+        Budgets.list(id) != [],
+        do: Budgets.create(id, Date.beginning_of_month(today))
+
     failures
   end
 

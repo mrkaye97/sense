@@ -3,7 +3,7 @@ defmodule SenseWeb.RulesLive do
 
   import SenseWeb.CategoryIcon
 
-  alias Sense.{Accounts, Categories, RuleConditions, Rules}
+  alias Sense.{Accounts, Categories, RuleConditions, Rules, Transactions}
 
   @type_labels %{
     "transaction_name" => "Name",
@@ -37,12 +37,14 @@ defmodule SenseWeb.RulesLive do
      |> assign(
        page_title: "Rules",
        categories: Categories.list(socket.assigns.user_id),
+       merchant_names: Transactions.list_merchant_names(socket.assigns.user_id),
        accounts: Accounts.list_open_accounts(socket.assigns.user_id),
        type_labels: @type_labels,
        operator_labels: @operator_labels,
        message: nil,
        editing: nil,
-       error: nil
+       error: nil,
+       search: ""
      )
      |> load()}
   end
@@ -57,6 +59,9 @@ defmodule SenseWeb.RulesLive do
   end
 
   def handle_params(_params, _uri, socket), do: {:noreply, socket}
+
+  def handle_event("search", %{"search" => search}, socket),
+    do: {:noreply, assign(socket, search: String.trim(search))}
 
   def handle_event("new", _params, socket) do
     {:noreply, start_editing(socket, new_rule(socket, "", %{}))}
@@ -132,6 +137,20 @@ defmodule SenseWeb.RulesLive do
 
   defp load(socket), do: assign(socket, rules: Rules.list(socket.assigns.user_id))
 
+  defp matches_search?(rule, search, accounts, categories) do
+    category = Enum.find(categories, &(&1.id == rule.actions[:set_category_id]))
+    conditions = List.flatten(rule.groups)
+
+    [
+      rule.name,
+      rule.actions[:set_name],
+      rule.actions[:set_merchant_name],
+      category && category.full_name
+    ]
+    |> Enum.concat(Enum.map(conditions, &condition_value_text(&1, accounts)))
+    |> Enum.any?(&(&1 && String.contains?(String.downcase(&1), String.downcase(search))))
+  end
+
   defp new_rule(socket, name, actions) do
     %{
       id: nil,
@@ -184,7 +203,12 @@ defmodule SenseWeb.RulesLive do
       end
 
     actions =
-      for type <- [:set_category_id, :set_name, :set_investment_activity_label],
+      for type <- [
+            :set_category_id,
+            :set_name,
+            :set_merchant_name,
+            :set_investment_activity_label
+          ],
           value = String.trim(params["#{type}"] || ""),
           value != "",
           into: %{},
@@ -233,6 +257,7 @@ defmodule SenseWeb.RulesLive do
   defp condition_value_text(%{value: value}, _accounts), do: value
 
   defp describe_action({:set_name, name}), do: "Rename to “#{name}”"
+  defp describe_action({:set_merchant_name, name}), do: "Merchant is “#{name}”"
   defp describe_action({:exclude, _}), do: "Exclude from reports"
   defp describe_action({:spread_over_year, _}), do: "Spread over the year"
   defp describe_action({:set_investment_activity_label, label}), do: "Label as #{label}"
@@ -243,6 +268,17 @@ defmodule SenseWeb.RulesLive do
       <.page_header title="Rules">
         <p :if={@message} role="status" class="text-positive">{@message}</p>
         <:actions>
+          <form id="rule-search" phx-change="search" phx-submit="search" class="min-w-0">
+            <input
+              type="search"
+              name="search"
+              value={@search}
+              placeholder="Search rules"
+              aria-label="Search rules"
+              phx-debounce="200"
+              class="field w-full sm:w-44"
+            />
+          </form>
           <button type="button" phx-click="run" phx-disable-with="Running…" class="button">Run now</button>
           <button type="button" phx-click="new" class="button">New rule</button>
         </:actions>
@@ -260,11 +296,13 @@ defmodule SenseWeb.RulesLive do
       <ol id="rules" phx-hook=".Reorder">
         <li
           :for={rule <- @rules}
+          :if={@search == "" or matches_search?(rule, @search, @accounts, @categories)}
           id={"rule-#{rule.id}"}
           data-id={rule.id}
           class={[row_columns(), "clickable-row min-h-10.5 py-1.5"]}
         >
           <span
+            :if={@search == ""}
             id={"move-#{rule.id}"}
             draggable="true"
             role="button"
@@ -273,6 +311,7 @@ defmodule SenseWeb.RulesLive do
             aria-label={"Move rule #{rule.position} with the up and down arrow keys"}
             class="relative z-1 flex cursor-grab items-center gap-1.5 self-stretch text-muted hover:text-text max-sm:hidden"
           ><span aria-hidden="true">⠿</span>{rule.position}</span>
+          <span :if={@search != ""} class="text-muted max-sm:hidden">{rule.position}</span>
           <div class={["min-w-0 wrap-anywhere", not rule.active && "opacity-50"]}>
             <button
               type="button"
@@ -500,7 +539,20 @@ defmodule SenseWeb.RulesLive do
                 class="field w-full"
               />
             </label>
-            <label class="flex items-center gap-1.5">
+            <label>
+              <span class="text-muted">Set merchant to</span>
+              <input
+                name="set_merchant_name"
+                value={@editing.actions[:set_merchant_name]}
+                placeholder="Don't change"
+                list="merchant-names"
+                class="field w-full"
+              />
+              <datalist id="merchant-names">
+                <option :for={name <- @merchant_names} value={name}></option>
+              </datalist>
+            </label>
+            <label class="flex items-center gap-1.5 sm:col-start-1">
               <input
                 type="checkbox"
                 name="exclude"

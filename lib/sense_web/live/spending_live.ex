@@ -9,6 +9,7 @@ defmodule SenseWeb.SpendingLive do
   alias SenseWeb.{DateRange, TransactionModal}
 
   @largest_limit 8
+  @merchants_limit 12
 
   def handle_params(params, _uri, socket) do
     user_id = socket.assigns.user_id
@@ -86,6 +87,8 @@ defmodule SenseWeb.SpendingLive do
         Spending.totals_by_top_level_category(user_id, range.previous_from, range.previous_until),
       months: Enum.map(0..11, &Date.shift(first_month, month: &1)),
       spent_by_month: spent_by_month,
+      top_merchants:
+        Spending.list_top_merchants(user_id, range.from, range.until, @merchants_limit),
       largest_transactions:
         Spending.list_largest_transaction_by_category(
           user_id,
@@ -151,6 +154,7 @@ defmodule SenseWeb.SpendingLive do
           </div>
         </div>
         <div class="space-y-9">
+          <.top_merchants merchants={@top_merchants} range={@range} />
           <.section title="Largest in each category">
             <:actions>
               <.link navigate={transactions_path(@range.from, @range.to)} class="accent-link">All transactions</.link>

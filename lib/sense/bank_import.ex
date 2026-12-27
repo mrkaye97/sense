@@ -59,10 +59,10 @@ defmodule Sense.BankImport do
       unless account.type == "Investment" and fetched.investments == :unchanged do
         investments = investments_of(fetched.investments, plaid_id)
 
-        %{cash: cash, date: date} =
-          BankInvestments.store(account, bank_account, investments, today)
+        %{balance: balance, cash: cash, date: date} =
+          BankInvestments.store(account, balance(bank_account), investments, today)
 
-        store_current_balance(account, balance(bank_account), cash, date)
+        store_current_balance(account, balance, cash, date)
       end
     end
   end

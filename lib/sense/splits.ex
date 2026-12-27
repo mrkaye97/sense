@@ -42,7 +42,7 @@ defmodule Sense.Splits do
         Enum.each(parts, &insert_part(transaction_id, &1))
 
         Repo.query!(
-          "update transactions set excluded = true, updated_at = now() where id = $1",
+          "update transactions set excluded = true, repaid_purchase_id = null, updated_at = now() where id = $1",
           [transaction_id]
         )
 

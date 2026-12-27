@@ -131,7 +131,7 @@ defmodule SenseWeb.DashboardLive do
       categories: categories,
       categories_by_id: Map.new(categories, &{&1.id, &1}),
       warnings: TransactionWarnings.list(user_id, today),
-      to_review: Spending.list_transactions_to_review(user_id, range.from, range.until),
+      to_review: Spending.list_transactions_to_review(user_id),
       recent:
         Transactions.list(
           user_id,
@@ -160,8 +160,8 @@ defmodule SenseWeb.DashboardLive do
         />
       </.page_header>
 
-      <div class="grid grid-cols-1 gap-x-12 gap-y-9 lg:grid-cols-[minmax(0,1fr)_22.5rem]">
-        <div class="space-y-9">
+      <div class="grid grid-cols-1 gap-x-12 gap-y-9 lg:grid-cols-[minmax(0,1fr)_22.5rem] lg:grid-rows-[auto_1fr]">
+        <div class="space-y-9 lg:row-span-2">
           <.spending_over_time
             range={@range}
             spending={@spending}
@@ -181,7 +181,11 @@ defmodule SenseWeb.DashboardLive do
             categories_by_id={@categories_by_id}
           />
         </div>
-        <div class="space-y-9">
+        <div
+          :if={@warnings != [] or @to_review != []}
+          id="needs-attention"
+          class="space-y-9 max-lg:order-first"
+        >
           <.warnings :if={@warnings != []} warnings={@warnings} />
           <.review
             :if={@to_review != []}
@@ -193,6 +197,8 @@ defmodule SenseWeb.DashboardLive do
             categories={@categories}
             categories_by_id={@categories_by_id}
           />
+        </div>
+        <div class="space-y-9">
           <.recent_transactions :if={@to_review == []} transactions={@recent} />
           <.income_and_expenses months={@months} />
           <.net_worth
@@ -252,10 +258,14 @@ defmodule SenseWeb.DashboardLive do
           label="Spent"
           value={report_link(%{path: ~p"/spending?#{DateRange.to_params(@range)}", amount: @spent})}
         >
-          <span class={Decimal.negative?(@difference) && "text-positive"}>{money(
-            Decimal.abs(@difference)
-          )} {if Decimal.negative?(@difference), do: "less", else: "more"}</span>
-          than {if @days_left,
+          <span :if={Decimal.equal?(@difference, 0)}>The same as</span>
+          <span
+            :if={not Decimal.equal?(@difference, 0)}
+            class={Decimal.negative?(@difference) && "text-positive"}
+          >{money(Decimal.abs(@difference))} {if Decimal.negative?(@difference),
+            do: "less",
+            else: "more"}</span>
+          {unless Decimal.equal?(@difference, 0), do: "than"} {if @days_left,
             do: "by #{DateRange.previous_until_label(@range)}",
             else: "in #{DateRange.previous_label(@range)}"}
         </.figure>
@@ -454,7 +464,7 @@ defmodule SenseWeb.DashboardLive do
             phx-value-id={warning.transaction.id}
             title={warning.transaction.name}
             class="row-link block max-w-full truncate"
-          >{warning.transaction.name}</button>
+          >{warning.transaction.short_name}</button>
           <div class="flex justify-between gap-3">
             <p class="text-muted">{warning_text(warning)}</p>
             <div class="relative z-1 flex shrink-0 gap-3">

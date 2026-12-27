@@ -5,16 +5,25 @@ defmodule Sense.Spending do
   alias Sense.Repo
 
   # Leaves out money moved between accounts, one-time transactions, investment
-  # contributions and retirement or health accounts.
+  # contributions and retirement or health accounts. Money that pays back a purchase
+  # counts on the date and in the category of the purchase, and is left out when the
+  # purchase is. A purchase that's split is excluded, but its parts still count.
   @pending_and_reportable_transactions """
-  select t.id as transaction_id, t.category_id, t.date, t.amount,
+  select t.id as transaction_id, c.id as category_id, coalesce(purchase.date, t.date) as date,
+         t.amount, coalesce(purchase.id, t.id) as purchase_id,
          coalesce(c.parent_id, c.id) as top_level_category_id, c.name as category_name,
          t.pending
   from transactions t
   join accounts a on a.id = t.account_id
-  left join categories c on c.id = t.category_id
+  left join transactions purchase on purchase.id = t.repaid_purchase_id
+  left join categories c
+    on c.id = case when purchase.id is null then t.category_id else purchase.category_id end
   where t.user_id = $3
-    and t.date between $1 and $2
+    and coalesce(purchase.date, t.date) between $1 and $2
+    and (purchase.id is null
+         or purchase.kind <> 'one_time'
+            and (not purchase.excluded
+                 or exists (select 1 from transactions part where part.split_from_id = purchase.id)))
     and not t.excluded
     and a.disabled_at is null
     and t.flow <> 'transfer'
@@ -137,21 +146,22 @@ defmodule Sense.Spending do
 
   @doc """
   Transactions without a category, and those where the classifier chose the
-  category and nobody confirmed it.
+  category and nobody confirmed it, however old they are.
   """
-  def list_transactions_to_review(user_id, from, to) do
+  def list_transactions_to_review(user_id) do
     Repo.rows!(
       """
       with reportable_transactions as (#{@reportable_transactions})
-      select t.id, t.date, t.name, t.amount, a.name as account_name, r.category_id
+      select t.id, t.date, t.name, t.short_name, t.amount, a.name as account_name, r.category_id
       from reportable_transactions r
       join transactions t on t.id = r.transaction_id
       join accounts a on a.id = t.account_id
       where r.category_id is null
-         or (t.category_set_by = 'bayes' and 'category_id' <> all(t.edited_fields))
+         or (t.category_set_by = 'bayes' and 'category_id' <> all(t.edited_fields)
+             and t.repaid_purchase_id is null)
       order by t.date desc, t.created_at desc, t.id desc
       """,
-      [from, to, user_id]
+      [~D[1900-01-01], Sense.Today.date(user_id), user_id]
     )
   end
 
@@ -227,7 +237,7 @@ defmodule Sense.Spending do
         where r.amount > 0
         order by r.top_level_category_id, r.amount desc, r.date desc, r.transaction_id
       )
-      select t.id, t.date, t.name, t.amount, a.name as account_name,
+      select t.id, t.date, t.name, t.short_name, t.amount, a.name as account_name,
              c.name as category_name, c.color as category_color
       from largest
       join transactions t on t.id = largest.transaction_id
@@ -237,6 +247,30 @@ defmodule Sense.Spending do
       limit $4
       """,
       [from, to, user_id, limit]
+    )
+  end
+
+  @doc """
+  Spending minus refunds of the merchants with the most of it. A transaction without a
+  merchant counts under its name. With a category, only counts that one and its
+  subcategories.
+  """
+  def list_top_merchants(user_id, from, to, limit, category_id \\ nil) do
+    Repo.rows!(
+      """
+      select coalesce(t.merchant_name, regexp_replace(t.name, ' \\(\\d+ of 12\\)$', '')) as name,
+             sum(r.amount) as total,
+             count(*) filter (where r.amount > 0) as transaction_count
+      from (#{@reportable_transactions}) r
+      join transactions t on t.id = r.purchase_id
+      where (r.top_level_category_id is not null or r.amount > 0)
+        and ($5::uuid is null or $5 in (r.category_id, r.top_level_category_id))
+      group by 1
+      having sum(r.amount) > 0
+      order by total desc, name
+      limit $4
+      """,
+      [from, to, user_id, limit, category_id]
     )
   end
 

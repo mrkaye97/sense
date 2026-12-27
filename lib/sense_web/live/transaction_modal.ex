@@ -7,7 +7,9 @@ defmodule SenseWeb.TransactionModal do
 
   use SenseWeb, :live_component
 
-  alias Sense.{Splits, TransactionEditing, Transfers}
+  alias Sense.{Repayments, Splits, TransactionEditing, Transfers}
+
+  @possible_purchases_limit 8
 
   def update(assigns, socket) do
     socket = assign(socket, assigns)
@@ -29,6 +31,9 @@ defmodule SenseWeb.TransactionModal do
       possible_other_sides: Transfers.possible_other_sides(transaction.id),
       parts: Splits.list_parts(transaction.id),
       new_parts: nil,
+      purchase: Repayments.purchase(transaction.id),
+      repayments: Repayments.list_repayments(transaction.id),
+      possible_purchases: nil,
       error: nil
     )
   end
@@ -64,6 +69,28 @@ defmodule SenseWeb.TransactionModal do
   def handle_event("not_a_transfer", _params, socket) do
     TransactionEditing.mark_as_not_a_transfer(socket.assigns.transaction.id)
     {:noreply, after_change(socket, {:ok, nil})}
+  end
+
+  def handle_event("find_purchase", params, socket) do
+    %{user_id: user_id, transaction: transaction} = socket.assigns
+    search = params["search"] || ""
+
+    purchases =
+      Repayments.possible_purchases(user_id, transaction.id, search, @possible_purchases_limit)
+
+    {:noreply, assign(socket, possible_purchases: purchases, error: nil)}
+  end
+
+  def handle_event("cancel_find_purchase", _params, socket),
+    do: {:noreply, assign(socket, possible_purchases: nil, error: nil)}
+
+  def handle_event("link_purchase", %{"id" => purchase_id}, socket) do
+    %{user_id: user_id, transaction: transaction} = socket.assigns
+    {:noreply, after_change(socket, Repayments.link(user_id, transaction.id, purchase_id))}
+  end
+
+  def handle_event("unlink_purchase", _params, socket) do
+    {:noreply, after_change(socket, Repayments.unlink(socket.assigns.transaction.id))}
   end
 
   def handle_event("start_split", _params, socket) do
@@ -199,13 +226,20 @@ defmodule SenseWeb.TransactionModal do
     amount |> Decimal.round(2) |> Decimal.to_string(:normal)
   end
 
+  # A rule looks for this text in the full name, which a merchant from a rule may not be in.
+  defp name_for_rule(%{name: name, short_name: short_name}),
+    do: if(String.contains?(name, short_name), do: short_name, else: name)
+
+  defp cost_after_repayments(transaction, repayments),
+    do: Enum.reduce(repayments, transaction.amount, &Decimal.add(&1.amount, &2))
+
   defp spread_over_dates?(parts, transaction),
     do: Enum.any?(parts, &(&1.date != transaction.date))
 
   def render(assigns) do
     ~H"""
     <div>
-      <.modal id={@id} title={@transaction.name} target={@myself}>
+      <.modal id={@id} title={@transaction.short_name} target={@myself}>
         <:subtitle>
           {@transaction.account_name} · {short_date(@transaction.date)}<span :if={
             @transaction.pending
@@ -331,6 +365,91 @@ defmodule SenseWeb.TransactionModal do
           </ul>
         </.section>
 
+        <.section :if={@purchase} title="Pays back" class="mt-5 border-t border-line pt-4">
+          <:actions>
+            <button type="button" phx-click="unlink_purchase" phx-target={@myself} class="accent-link">Unlink</button>
+          </:actions>
+          <button
+            type="button"
+            phx-click="show"
+            phx-value-id={@purchase.id}
+            phx-target={@myself}
+            class="cursor-pointer text-left hover:underline"
+          >{@purchase.short_name} · {short_date(@purchase.date)} · {money(@purchase.amount)}</button>
+          <p class="mt-1 text-xs text-muted">
+            Reports count this on the date and in the category of the purchase.
+          </p>
+        </.section>
+
+        <.section
+          :if={@possible_purchases}
+          title="Which purchase does this pay back?"
+          class="mt-5 border-t border-line pt-4"
+        >
+          <:actions>
+            <button
+              type="button"
+              phx-click="cancel_find_purchase"
+              phx-target={@myself}
+              class="accent-link"
+            >Cancel</button>
+          </:actions>
+          <form
+            id="purchase-search"
+            phx-change="find_purchase"
+            phx-submit="find_purchase"
+            phx-target={@myself}
+          >
+            <input
+              type="search"
+              name="search"
+              placeholder="Name, note or amount"
+              aria-label="Search purchases"
+              phx-debounce="200"
+              phx-mounted={JS.focus()}
+              class="field mb-2 w-full"
+            />
+          </form>
+          <p :if={@possible_purchases == []} class="text-muted">
+            No purchase in the year before this matches.
+          </p>
+          <ul id="possible-purchases">
+            <li :for={purchase <- @possible_purchases} class="flex items-baseline gap-3 py-0.5">
+              <span class="min-w-0 truncate" title={purchase.short_name}>{purchase.short_name}</span>
+              <span class="shrink-0 text-muted">{short_date(purchase.date)}</span>
+              <span class="ml-auto shrink-0">{money(purchase.amount)}</span>
+              <button
+                type="button"
+                phx-click="link_purchase"
+                phx-value-id={purchase.id}
+                phx-target={@myself}
+                class="button-link shrink-0"
+              >Link</button>
+            </li>
+          </ul>
+        </.section>
+
+        <.section :if={@repayments != []} title="Paid back" class="mt-5 border-t border-line pt-4">
+          <:actions>
+            <span class="text-muted">Cost you {@transaction
+            |> cost_after_repayments(@repayments)
+            |> money()}</span>
+          </:actions>
+          <ul id="repayments">
+            <li :for={repayment <- @repayments} class="flex gap-3 py-0.5">
+              <button
+                type="button"
+                phx-click="show"
+                phx-value-id={repayment.id}
+                phx-target={@myself}
+                class="min-w-0 cursor-pointer truncate hover:underline"
+              >{repayment.short_name}</button>
+              <span class="shrink-0 text-muted">{short_date(repayment.date)}</span>
+              <span class="ml-auto">{repayment.amount |> Decimal.negate() |> signed_money()}</span>
+            </li>
+          </ul>
+        </.section>
+
         <.section
           :if={@transaction.split_from_id}
           title="Split"
@@ -450,6 +569,16 @@ defmodule SenseWeb.TransactionModal do
               class="button-link"
             >Split into parts</button>
             <button
+              :if={
+                Repayments.repayment?(@transaction) and @purchase == nil and
+                  @possible_purchases == nil
+              }
+              type="button"
+              phx-click="find_purchase"
+              phx-target={@myself}
+              class="button-link"
+            >Link to a purchase</button>
+            <button
               :if={Splits.splittable?(@transaction) and @parts == []}
               type="button"
               phx-click="spread_over_year"
@@ -459,7 +588,7 @@ defmodule SenseWeb.TransactionModal do
             >Spread over the year</button>
             <.link
               navigate={
-                ~p"/rules?#{%{name: @transaction.name, category_id: @transaction.category_id || ""}}"
+                ~p"/rules?#{%{name: name_for_rule(@transaction), category_id: @transaction.category_id || ""}}"
               }
               class="button-link"
             >Create a rule</.link>

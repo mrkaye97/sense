@@ -102,6 +102,39 @@ defmodule Sense.SyncTest do
     assert_received {:cursor, "position 1"}
   end
 
+  test "an investment account is worth its holdings and reported cash, not an older balance", %{
+    today: today
+  } do
+    accounts = [account("broker", "investment", "brokerage", 9000)]
+
+    securities = [
+      %{"security_id" => "cash", "ticker_symbol" => "CUR:USD", "type" => "cash"},
+      %{"security_id" => "bond", "ticker_symbol" => nil, "name" => "Town bond", "type" => "other"}
+    ]
+
+    holdings =
+      for {id, value} <- [{"cash", 40}, {"bond", 200}] do
+        %{
+          "account_id" => "broker",
+          "security_id" => id,
+          "quantity" => value,
+          "institution_price" => 1,
+          "institution_value" => value,
+          "institution_price_as_of" => Date.to_iso8601(today)
+        }
+      end
+
+    stub_plaid(accounts, "position 1", %{}, holdings, securities)
+    assert Sync.run() == []
+
+    assert %{"broker" => "740"} = balances()
+
+    assert [balance] =
+             Repo.rows!("select cash_balance from balances where date = $1", [today])
+
+    assert Decimal.equal?(balance.cash_balance, 40)
+  end
+
   test "a certificate of deposit that matures doesn't change what the account was worth", %{
     today: today
   } do
@@ -158,7 +191,7 @@ defmodule Sense.SyncTest do
     assert [%{next_cursor: nil}] = Repo.rows!("select next_cursor from plaid_items")
   end
 
-  defp stub_plaid(accounts, next_cursor, changes) do
+  defp stub_plaid(accounts, next_cursor, changes, more_holdings \\ [], more_securities \\ []) do
     test = self()
 
     Req.Test.stub(Sense.Plaid, fn conn ->
@@ -198,8 +231,11 @@ defmodule Sense.SyncTest do
                   "institution_price_as_of" => nil,
                   "cost_basis" => 400
                 }
+                | more_holdings
               ],
-              "securities" => [%{"security_id" => "fund", "ticker_symbol" => "FUND"}]
+              "securities" => [
+                %{"security_id" => "fund", "ticker_symbol" => "FUND"} | more_securities
+              ]
             }
 
           "/investments/transactions/get" ->

@@ -9,6 +9,7 @@ defmodule SenseWeb.CategoryLive do
   alias SenseWeb.{DateRange, TransactionModal}
 
   @largest_limit 8
+  @merchants_limit 8
 
   def handle_params(%{"id" => id} = params, _uri, socket) do
     user_id = socket.assigns.user_id
@@ -97,6 +98,8 @@ defmodule SenseWeb.CategoryLive do
                 day: 31
             }),
           subcategories: subcategory_rows(user_id, category, categories, range),
+          top_merchants:
+            Spending.list_top_merchants(user_id, range.from, range.until, @merchants_limit, id),
           largest_transactions:
             Transactions.list(
               user_id,
@@ -196,6 +199,7 @@ defmodule SenseWeb.CategoryLive do
             range={@range}
             compares_with_last_year={@compares_with_last_year}
           />
+          <.top_merchants merchants={@top_merchants} range={@range} category_id={@category.id} />
           <.largest_transactions
             transactions={@largest_transactions}
             category={@category}
