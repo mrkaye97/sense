@@ -34,9 +34,12 @@ defmodule Sense.TransactionEditing do
 
   def transfer?(transaction), do: transaction.kind in @transfer_kinds
 
-  def date_and_amount_editable?(transaction) do
-    not (transaction.from_bank or transaction.split or transaction.split_from_id != nil or
-           transfer?(transaction))
+  def date_editable?(transaction) do
+    not (transaction.split or transaction.split_from_id != nil)
+  end
+
+  def amount_editable?(transaction) do
+    date_editable?(transaction) and not (transaction.from_bank or transfer?(transaction))
   end
 
   # The incoming side of a transfer has no category, so budgets count it once. A
@@ -250,9 +253,17 @@ defmodule Sense.TransactionEditing do
     }
 
     cond do
-      values.name == "" -> {:error, "Enter a name."}
-      date_and_amount_editable?(transaction) -> parse_date_and_amount(values, params, transaction)
-      true -> {:ok, values}
+      values.name == "" ->
+        {:error, "Enter a name."}
+
+      amount_editable?(transaction) ->
+        parse_date_and_amount(values, params, transaction)
+
+      date_editable?(transaction) ->
+        parse_date_and_amount(values, Map.delete(params, "amount"), transaction)
+
+      true ->
+        {:ok, values}
     end
   end
 

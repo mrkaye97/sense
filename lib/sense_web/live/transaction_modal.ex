@@ -272,14 +272,14 @@ defmodule SenseWeb.TransactionModal do
             />
           </label>
           <div
-            :if={TransactionEditing.date_and_amount_editable?(@transaction)}
+            :if={TransactionEditing.date_editable?(@transaction)}
             class="grid grid-cols-2 gap-2"
           >
             <label>
               <span class="text-muted">Date</span>
               <input type="date" name="date" value={@transaction.date} required class="field w-full" />
             </label>
-            <label>
+            <label :if={TransactionEditing.amount_editable?(@transaction)}>
               <span class="text-muted">Amount (negative for money out)</span>
               <input
                 name="amount"
