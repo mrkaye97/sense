@@ -259,7 +259,7 @@ defmodule SenseWeb.CoreComponents do
           </th>
           <th class="hidden w-26 pb-1 font-normal sm:table-cell">Date</th>
           <th class="pb-1 font-normal">Name</th>
-          <th class="hidden w-52 pb-1 font-normal sm:table-cell">Category</th>
+          <th class="hidden w-56 pb-1 font-normal sm:table-cell">Category</th>
           <th :if={@show_account} class="hidden w-48 pb-1 font-normal md:table-cell">Account</th>
           <th class="w-28 pb-1 text-right font-normal">Amount</th>
         </tr>
@@ -306,7 +306,7 @@ defmodule SenseWeb.CoreComponents do
               |> Enum.join(" · ")}
             </p>
           </td>
-          <td class="hidden truncate py-1.5 pr-3 sm:table-cell">
+          <td class="hidden py-1.5 pr-3 whitespace-nowrap sm:table-cell">
             <.category name={entry_category(entry)} color={entry.category_color} />
           </td>
           <td :if={@show_account} class="hidden truncate py-1.5 pr-3 md:table-cell">
@@ -315,7 +315,10 @@ defmodule SenseWeb.CoreComponents do
               class="relative z-1 text-muted hover:text-text"
             >{entry.account_name}</.link>
           </td>
-          <td class="w-28 py-1.5 text-right">
+          <td class={[
+            "w-28 py-1.5 text-right",
+            money_in?(entry) && !entry.excluded && "text-positive"
+          ]}>
             {entry_amount(entry)}
           </td>
         </tr>
@@ -329,8 +332,9 @@ defmodule SenseWeb.CoreComponents do
 
   def category(assigns) do
     ~H"""
-    <span :if={@name} class="inline-flex items-center gap-2.5">
-      <.category_icon name={@name} color={@color} />{@name}
+    <span :if={@name} class="inline-flex max-w-full items-center gap-2.5">
+      <.category_icon name={@name} color={@color} />
+      <span class="overflow-hidden text-ellipsis" title={@name}>{@name}</span>
     </span>
     """
   end
@@ -417,4 +421,6 @@ defmodule SenseWeb.CoreComponents do
   # money leaves the account.
   defp entry_amount(%{type: "Valuation"} = entry), do: money(entry.amount)
   defp entry_amount(entry), do: entry.amount |> Decimal.negate() |> signed_money()
+
+  defp money_in?(entry), do: entry.type != "Valuation" and Decimal.negative?(entry.amount)
 end
