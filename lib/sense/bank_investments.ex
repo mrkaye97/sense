@@ -125,7 +125,7 @@ defmodule Sense.BankInvestments do
 
       [%{id: id}] ->
         Repo.query!(
-          "update securities set maturity_date = $2, updated_at = now() where id = $1",
+          "update securities set maturity_date = $2 where id = $1",
           [
             id,
             maturity_date
